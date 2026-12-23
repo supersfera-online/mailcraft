@@ -767,6 +767,7 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
     }
     let caret = layout.caret(sel.head).translate(origin.to_vec2());
     if focused {
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal);
         if st.preedit.is_empty() {
             painter.line_segment([caret.center_top(), caret.center_bottom()], Stroke::new(1.5, t.text));
         } else {
@@ -787,8 +788,8 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
             });
         });
     }
-    if reveal {
-        ui.scroll_to_rect(caret.expand2(vec2(2.0, 6.0)), None);
+    if reveal || (focused && crate::mobile::keyboard_just_opened(&ctx)) {
+        ui.scroll_to_rect(caret.expand2(vec2(2.0, 24.0)), None);
     }
     drop(layout);
     ctx.data_mut(|d| d.insert_temp(state_id, st));

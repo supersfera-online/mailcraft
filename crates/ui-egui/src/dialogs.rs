@@ -674,9 +674,10 @@ fn score(query: &str, label: &str, location: &str, id: &str) -> Option<u32> {
 pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
     let mut open = true;
     let screen = ctx.content_rect();
-    let narrow = crate::mobile::is_narrow_width(screen.width(), screen.height());
+    let kb = crate::mobile::frame_keyboard_inset(ctx);
+    let narrow = crate::mobile::is_narrow_width(screen.width(), screen.height()) || kb > 0.0;
     let effective_width = if narrow { width.min((screen.width() - 16.0).max(240.0)) } else { width };
-    let anchor_offset = if narrow { vec2(0.0, 0.0) } else { vec2(0.0, -40.0) };
+    let anchor_offset = if narrow { vec2(0.0, -(kb * 0.5)) } else { vec2(0.0, -40.0) };
     egui::Window::new(egui::RichText::new(title).font(semibold(14.0)))
         .id(egui::Id::new("dialog"))
         .open(&mut open)
@@ -689,7 +690,7 @@ pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add: impl FnO
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             if narrow {
-                let max_h = (screen.height() - 96.0).max(160.0);
+                let max_h = (screen.height() - kb - 96.0).max(140.0);
                 egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                     add(ui);
                 });
@@ -738,7 +739,9 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                 let resp = ui.add(
                     egui::TextEdit::singleline(query).hint_text(tl!("Type what you want to do")).desired_width(f32::INFINITY).font(regular(14.0)),
                 );
-                resp.request_focus();
+                if !app.mobile.keyboard_dismissed {
+                    resp.request_focus();
+                }
                 let mut hits: Vec<(u32, (String, String, String, String, bool))> =
                     all_commands(app).into_iter().filter_map(|c| score(query, &c.1, &c.2, &c.0).map(|s| (s + u32::from(!c.4) * 10, c))).collect();
                 hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.1.cmp(&b.1.1)));
@@ -808,7 +811,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     ui.label(egui::RichText::new(crate::i18n::fmt(tl!("In {place}"), &[("place", &place)])).color(t.text_dim));
                 }
                 let resp = ui.add(egui::TextEdit::singleline(name).hint_text(tl!("Folder name")).desired_width(f32::INFINITY));
-                if !resp.has_focus() && error.is_empty() {
+                if !resp.has_focus() && error.is_empty() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
                 if !error.is_empty() {
@@ -835,7 +838,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Go to Date"), 320.0, |ui| {
                 ui.label(tl!("Date (YYYY-MM-DD)"));
                 let resp = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                if !resp.has_focus() && error.is_empty() {
+                if !resp.has_focus() && error.is_empty() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
                 if !error.is_empty() {
@@ -858,7 +861,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Insert Link"), 420.0, |ui| {
                 ui.label(tl!("Address"));
                 let resp = ui.add(egui::TextEdit::singleline(url).hint_text("https://www.example.org").desired_width(f32::INFINITY));
-                if !resp.has_focus() && error.is_empty() {
+                if !resp.has_focus() && error.is_empty() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
                 ui.label(
@@ -897,7 +900,8 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Sign In"), 380.0, |ui| {
                 ui.label(crate::i18n::fmt(tl!("Password for {account}"), &[("account", &who)]));
                 let resp = ui.add(egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY));
-                if !resp.has_focus() {
+                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Password);
+                if !resp.has_focus() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
                 ui.label(

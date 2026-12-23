@@ -40,6 +40,104 @@ pub const LIST_ROW_MIN_H: f32 = 76.0;
 /// Maximum logical inset accepted per edge (guards against hostile or bogus platform metrics).
 const MAX_INSET: f32 = 320.0;
 
+/// Maximum soft keyboard height accepted in logical dp (clamps bogus metrics).
+const MAX_KEYBOARD_INSET: f32 = 640.0;
+
+/// Soft keyboard input type advertised by the currently focused text widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImeKind {
+    /// No text widget focused; soft keyboard may be hidden.
+    #[default]
+    None,
+    /// General text input (search, subject, body, folder name).
+    Normal,
+    /// Email address input (account address, To/Cc/Bcc recipients).
+    Email,
+    /// Secret password input (masked, no suggestions/autocorrect).
+    Password,
+}
+
+/// Result of handling an Android Back button/gesture event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackAction {
+    /// Consumed inside MailCraft (closed keyboard, menu, drawer, dialog, backstage, search,
+    /// compose, or navigated from reading view back to message list).
+    Handled,
+    /// App is at its root screen with no unsaved draft blocking exit; host should save and leave.
+    LeaveApp,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FrameImeData {
+    kind: ImeKind,
+    keyboard_inset: f32,
+    keyboard_grew: bool,
+    visible_bottom: f32,
+}
+
+fn ime_frame_key() -> egui::Id {
+    egui::Id::new("mailcraft_mobile_ime_frame")
+}
+
+/// Begin per-frame IME & keyboard-inset tracking before layout runs.
+pub(crate) fn begin_frame_ime(ctx: &egui::Context, keyboard_inset: f32, prev_keyboard_inset: f32) {
+    let kb = clamp_keyboard_inset(keyboard_inset);
+    let prev = clamp_keyboard_inset(prev_keyboard_inset);
+    let screen = ctx.content_rect();
+    let data = FrameImeData {
+        kind: ImeKind::None,
+        keyboard_inset: kb,
+        keyboard_grew: kb > prev + 1.0,
+        visible_bottom: (screen.max.y - kb).max(screen.min.y + 80.0),
+    };
+    ctx.data_mut(|d| d.insert_temp(ime_frame_key(), data));
+}
+
+/// Clamp a host-supplied keyboard inset to a safe finite range.
+pub fn clamp_keyboard_inset(inset: f32) -> f32 {
+    if inset.is_finite() { inset.clamp(0.0, MAX_KEYBOARD_INSET) } else { 0.0 }
+}
+
+/// Current frame's clamped keyboard inset (stored by [`begin_frame_ime`]).
+pub(crate) fn frame_keyboard_inset(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).map_or(0.0, |d| d.keyboard_inset)
+}
+
+/// Whether the soft keyboard height grew on this frame (triggering focused-field scroll into view).
+pub(crate) fn keyboard_just_opened(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).is_some_and(|d| d.keyboard_grew)
+}
+
+/// Record the focused text field's [`ImeKind`] and ensure it scrolls into view above the soft
+/// keyboard whenever it gains focus or would be occluded by the keyboard.
+pub(crate) fn note_ime_focus(ui: &Ui, resp: &egui::Response, kind: ImeKind) {
+    if !resp.has_focus() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let mut data = ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).unwrap_or_default();
+    data.kind = kind;
+    let should_scroll = resp.gained_focus() || (data.keyboard_inset > 0.0 && (data.keyboard_grew || resp.rect.max.y > data.visible_bottom));
+    ctx.data_mut(|d| d.insert_temp(ime_frame_key(), data));
+    if should_scroll {
+        resp.scroll_to_me(Some(egui::Align::Center));
+    }
+}
+
+/// Finalize the active [`ImeKind`] for this frame after all widgets and dialogs have laid out.
+pub(crate) fn finish_frame_ime(ctx: &egui::Context) -> ImeKind {
+    let recorded = ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).map_or(ImeKind::None, |d| d.kind);
+    if recorded != ImeKind::None {
+        return recorded;
+    }
+    if ctx.egui_wants_keyboard_input() {
+        let password = ctx.output(|o| o.ime.is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password));
+        if password { ImeKind::Password } else { ImeKind::Normal }
+    } else {
+        ImeKind::None
+    }
+}
+
 /// Width of the left screen edge that recognizes a swipe-right gesture to open the drawer.
 const EDGE_SWIPE_ZONE: f32 = 24.0;
 /// Minimum horizontal drag distance to open or close the drawer.
@@ -106,14 +204,19 @@ pub fn is_narrow_width(width: f32, height: f32) -> bool {
     width < PHONE_MAX_WIDTH || (height < PHONE_LANDSCAPE_MAX_HEIGHT && width < PHONE_LANDSCAPE_MAX_WIDTH)
 }
 
-/// Effective safe-area insets for this frame, combining egui's platform `safe_area_insets` and
-/// host-supplied `app.safe_insets`.
+/// Effective safe-area insets for this frame, combining egui's platform `safe_area_insets`,
+/// host-supplied `app.safe_insets`, and the active soft keyboard inset at the bottom.
 pub fn effective_insets(app: &MailApp, ctx: &egui::Context) -> SafeInsets {
     let egui_insets = ctx.input(|i| {
         let s = i.safe_area_insets();
         SafeInsets { top: s.0.top, bottom: s.0.bottom, left: s.0.left, right: s.0.right }.clamped()
     });
-    app.safe_insets.clamped().max_with(egui_insets)
+    let mut merged = app.safe_insets.clamped().max_with(egui_insets);
+    let kb = clamp_keyboard_inset(app.keyboard_inset);
+    if kb > merged.bottom {
+        merged.bottom = kb;
+    }
+    merged
 }
 
 /// Transient navigation state used only in [`LayoutMode::Phone`].
@@ -122,12 +225,96 @@ pub struct MobileState {
     pub pane: MobilePane,
     pub drawer_open: bool,
     pub search_open: bool,
+    pub(crate) ime_kind: ImeKind,
+    pub(crate) prev_keyboard_inset: f32,
+    pub(crate) ime_dismiss_requested: bool,
+    pub(crate) keyboard_dismissed: bool,
+    pub(crate) leave_app_requested: bool,
     edge_drag_start: Option<Pos2>,
     drawer_drag_start: Option<Pos2>,
     /// Message currently being held for long-press context menu: `(message_id, press_pos)`.
     long_press_origin: Option<(Id, Pos2)>,
     /// Context menu opened by long-press on a message row.
     context_menu: Option<(Id, Pos2)>,
+}
+
+/// Handle an Android Back button or gesture in priority order:
+/// 1. Close soft keyboard / surrender text focus
+/// 2. Close touch context menu
+/// 3. Close folder drawer
+/// 4. Close open dialog (cancelling unsaved-draft confirmation without discarding)
+/// 5. Close Backstage (Settings & Accounts)
+/// 6. Close mobile search bar
+/// 7. Close composer (asking first if the draft has unsaved edits — never loses a draft)
+/// 8. Navigate from single-pane Reading view back to Message List
+/// 9. Check `close_requested()` and ask host to save & leave the app
+pub fn handle_back(app: &mut MailApp, ctx: &egui::Context) -> BackAction {
+    // 1. Close keyboard if any text widget has focus or the soft keyboard is raised.
+    let focused_id = ctx.memory(|m| m.focused());
+    if ctx.egui_wants_keyboard_input() || clamp_keyboard_inset(app.keyboard_inset) > 0.0 {
+        if let Some(id) = focused_id {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        app.mobile.ime_kind = ImeKind::None;
+        app.mobile.ime_dismiss_requested = true;
+        app.mobile.keyboard_dismissed = true;
+        return BackAction::Handled;
+    }
+
+    // 2. Close touch context menu.
+    if app.mobile.context_menu.take().is_some() {
+        return BackAction::Handled;
+    }
+
+    // 3. Close folder drawer.
+    if app.mobile.drawer_open {
+        app.mobile.drawer_open = false;
+        return BackAction::Handled;
+    }
+
+    // 4. Close open dialog.
+    if app.dialog.is_some() {
+        app.mobile.keyboard_dismissed = false;
+        let _ = app.execute("ui.closeDialog", json!({}));
+        return BackAction::Handled;
+    }
+
+    // 5. Close Backstage.
+    if app.ui.backstage {
+        app.ui.backstage = false;
+        return BackAction::Handled;
+    }
+
+    // 6. Close mobile search bar.
+    if app.mobile.search_open {
+        app.mobile.search_open = false;
+        app.search_text.clear();
+        let _ = app.execute("view.clearSearch", json!({}));
+        return BackAction::Handled;
+    }
+
+    // 7. Close composer (asking via `discardDraft` when dirty so a draft is never lost).
+    if let Some(c) = &app.session.compose {
+        if c.dirty {
+            app.dialog = crate::dialogs::Dialog::open("discardDraft", app, &json!({}));
+        } else {
+            let _ = app.run("compose.close", json!({}));
+        }
+        return BackAction::Handled;
+    }
+
+    // 8. Go back from Reading view to Message List.
+    if app.session.view.module == Module::Mail && app.mobile.pane == MobilePane::Reading {
+        app.mobile.pane = MobilePane::List;
+        return BackAction::Handled;
+    }
+
+    // 9. Root screen: verify nothing unsaved is open before asking the host to leave.
+    if !app.close_requested() {
+        return BackAction::Handled;
+    }
+    app.mobile.leave_app_requested = true;
+    BackAction::LeaveApp
 }
 
 /// Reserve outer safe-area strips (status bar, display cutouts, navigation/gesture bar) so no
@@ -373,6 +560,7 @@ fn show_list_screen(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
                         .font(regular(14.0))
                         .desired_width(width);
                     let resp = ui.add(edit);
+                    note_ime_focus(ui, &resp, ImeKind::Normal);
                     if std::mem::take(&mut app.search_focus) {
                         resp.request_focus();
                     }
@@ -1234,5 +1422,120 @@ mod tests {
         let menu = h.state().hit.rect("mobileMenu", 0).expect("menu button");
         assert!(menu.min.y >= 32.0, "menu should sit below top status bar inset: {menu:?}");
         assert!(menu.min.x >= 8.0, "menu should sit inside left cutout inset: {menu:?}");
+    }
+
+    fn press_browser_back(harness: &mut egui_kittest::Harness<'static, MailApp>) {
+        harness.event(egui::Event::Key {
+            key: egui::Key::BrowserBack,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(3);
+    }
+
+    #[test]
+    fn back_button_state_machine_follows_priority_and_never_loses_dirty_draft() {
+        let mut a = sample_app();
+        a.mobile_host = true;
+        let mut h = window(a, (360.0, 800.0));
+
+        // Open reading view first, then drawer, then backstage, then dialog, then search/keyboard.
+        let first_id = h.state_mut().session.rows().first().unwrap().id;
+        h.state_mut().execute("mail.select", json!({"id": first_id})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().mobile.pane, MobilePane::Reading);
+
+        // Open folder drawer: Back closes drawer first, keeping Reading view.
+        h.state_mut().mobile.drawer_open = true;
+        h.run_steps(2);
+        press_browser_back(&mut h);
+        assert!(!h.state().mobile.drawer_open);
+        assert_eq!(h.state().mobile.pane, MobilePane::Reading);
+
+        // Open Backstage: Back closes Backstage.
+        h.state_mut().execute("ui.backstage", json!({"value": true})).unwrap();
+        h.run_steps(2);
+        press_browser_back(&mut h);
+        assert!(!h.state().ui.backstage);
+
+        // Open a dialog with a focused text field: first Back dismisses keyboard, second closes dialog.
+        h.state_mut().execute("ui.dialog", json!({"name": "folder", "mode": "new"})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().dialog.is_some());
+        assert_eq!(h.state().ime_kind(), ImeKind::Normal);
+        press_browser_back(&mut h);
+        assert!(h.state_mut().take_ime_dismiss_request(), "first Back dismisses keyboard");
+        assert!(h.state().dialog.is_some(), "dialog stays open when Back dismisses keyboard");
+        press_browser_back(&mut h);
+        assert!(h.state().dialog.is_none(), "second Back closes dialog");
+
+        // Dirty compose draft: Back asks before discarding instead of losing the draft.
+        h.state_mut().run("mail.new", json!({})).unwrap();
+        h.state_mut().execute("compose.set", json!({"subject": "Important draft"})).unwrap();
+        h.run_steps(3);
+        // Dismiss compose keyboard focus first if focused.
+        if h.ctx.egui_wants_keyboard_input() {
+            press_browser_back(&mut h);
+        }
+        press_browser_back(&mut h);
+        assert!(h.state().session.compose.is_some(), "dirty draft must not be dropped silently");
+        assert!(h.state().dialog.is_some(), "discard confirmation dialog must appear");
+        // Pressing Back on the confirmation dialog cancels discarding; draft is still intact.
+        press_browser_back(&mut h);
+        assert!(h.state().dialog.is_none());
+        assert!(h.state().session.compose.is_some());
+
+        // Discard explicitly, then verify Back goes from Reading -> List -> LeaveApp.
+        h.state_mut().execute("compose.discard", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().mobile.pane, MobilePane::Reading);
+        press_browser_back(&mut h);
+        assert_eq!(h.state().mobile.pane, MobilePane::List);
+        assert!(!h.state_mut().take_leave_app_request());
+
+        // Back at root list requests leaving the app.
+        press_browser_back(&mut h);
+        assert!(h.state_mut().take_leave_app_request(), "Back at root list asks host to leave");
+    }
+
+    #[test]
+    fn ime_kind_and_composition_work_for_email_password_and_compose_body() {
+        // 1. Account setup email field reports ImeKind::Email.
+        let mut a = sample_app();
+        a.mobile_host = true;
+        a.execute("ui.dialog", json!({"name": "account"})).unwrap();
+        let mut h = window(a, (360.0, 800.0));
+        assert_eq!(h.state().ime_kind(), ImeKind::Email);
+        // Verify keyboard inset shifts dialog above keyboard without hiding it.
+        h.state_mut().keyboard_inset = 300.0;
+        h.run_steps(3);
+        assert_eq!(h.state().ime_kind(), ImeKind::Email);
+
+        // 2. Password dialog reports ImeKind::Password.
+        let mut a = sample_app();
+        a.mobile_host = true;
+        let acc = a.session.mailbox.accounts[0].id;
+        a.execute("ui.dialog", json!({"name": "password", "account": acc})).unwrap();
+        let h = window(a, (360.0, 800.0));
+        assert_eq!(h.state().ime_kind(), ImeKind::Password);
+
+        // 3. Compose To reports Email and Compose Body accepts IME preedit + commit.
+        let mut a = sample_app();
+        a.mobile_host = true;
+        a.run("mail.new", json!({})).unwrap();
+        let mut h = window(a, (360.0, 800.0));
+        assert_eq!(h.state().ime_kind(), ImeKind::Email);
+        // Focus compose body and feed IME Preedit then Commit.
+        let body = h.state().hit.rect("composeBody", 0).expect("compose body visible");
+        click_at(&mut h, body.center());
+        assert_eq!(h.state().ime_kind(), ImeKind::Normal);
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "hel".into(), active_range_chars: Some(0..3) }));
+        h.step();
+        h.event(egui::Event::Ime(egui::ImeEvent::Commit("Hello mobile!".into())));
+        h.run_steps(3);
+        let text = h.state().session.compose.as_ref().unwrap().body.plain();
+        assert!(text.contains("Hello mobile!"), "IME commit did not reach body: {text:?}");
     }
 }

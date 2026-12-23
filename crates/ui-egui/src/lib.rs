@@ -668,6 +668,8 @@ pub struct MailApp {
     pub mobile_host: bool,
     /// Host-provided system safe-area insets in logical dp (status bar, gesture bar, cutouts).
     pub safe_insets: mobile::SafeInsets,
+    /// Host-provided soft keyboard / IME bottom inset in logical dp (0 when keyboard is hidden).
+    pub keyboard_inset: f32,
     /// Transient phone layout navigation state (drawer, single-pane list vs reading).
     pub(crate) mobile: mobile::MobileState,
     /// The search box's text while it is being typed.
@@ -802,6 +804,7 @@ impl MailApp {
             integrated_titlebar: false,
             mobile_host: false,
             safe_insets: mobile::SafeInsets::default(),
+            keyboard_inset: 0.0,
             mobile: mobile::MobileState::default(),
             search_text: String::new(),
             search_focus: false,
@@ -1042,6 +1045,26 @@ impl MailApp {
         self.layout_mode(ctx) == mobile::LayoutMode::Phone
     }
 
+    /// Soft keyboard input type requested by the currently focused text widget.
+    pub fn ime_kind(&self) -> mobile::ImeKind {
+        self.mobile.ime_kind
+    }
+
+    /// Returns `true` once when Back dismissed text focus and the host should hide the soft keyboard.
+    pub fn take_ime_dismiss_request(&mut self) -> bool {
+        std::mem::take(&mut self.mobile.ime_dismiss_requested)
+    }
+
+    /// Returns `true` once when Back at the root screen asked to leave the app (host should save first).
+    pub fn take_leave_app_request(&mut self) -> bool {
+        std::mem::take(&mut self.mobile.leave_app_requested)
+    }
+
+    /// Handle an Android Back button or gesture event according to mobile priority order.
+    pub fn handle_back(&mut self, ctx: &egui::Context) -> mobile::BackAction {
+        mobile::handle_back(self, ctx)
+    }
+
     fn ui_command(&mut self, id: &str, p: &Value) -> Option<Result<Value, String>> {
         let s = |k: &str| p.get(k).and_then(Value::as_str);
         let b = |k: &str| p.get(k).and_then(Value::as_bool);
@@ -1084,6 +1107,7 @@ impl MailApp {
                 let Some(name) = s("name") else { return Some(Err("missing `name`".into())) };
                 match dialogs::open_dialog(self, name, p) {
                     Some(d) => {
+                        self.mobile.keyboard_dismissed = false;
                         self.dialog = Some(d);
                         Ok(json!({"dialog": name}))
                     }
@@ -1091,6 +1115,7 @@ impl MailApp {
                 }
             }
             "ui.closeDialog" => {
+                self.mobile.keyboard_dismissed = false;
                 self.dialog = None;
                 Ok(json!({}))
             }
@@ -2217,8 +2242,13 @@ impl MailApp {
         windows::show(self, &ctx);
         // Shortcuts first, so the frame shows what the key did.
         keys::global_shortcuts(self, &ctx);
-        let insets = mobile::effective_insets(self, &ctx);
         let phone = self.is_phone_layout(&ctx);
+        if (phone || self.mobile_host) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
+            let _ = self.handle_back(&ctx);
+        }
+        mobile::begin_frame_ime(&ctx, self.keyboard_inset, self.mobile.prev_keyboard_inset);
+        self.mobile.prev_keyboard_inset = mobile::clamp_keyboard_inset(self.keyboard_inset);
+        let insets = mobile::effective_insets(self, &ctx);
         if phone || !insets.is_zero() {
             mobile::reserve_insets(ui, insets, &t);
         }
@@ -2246,6 +2276,10 @@ impl MailApp {
         }
         dialogs::show(self, &ctx);
         reminders::show(self, &ctx);
+        self.mobile.ime_kind = mobile::finish_frame_ime(&ctx);
+        if self.mobile.ime_kind != mobile::ImeKind::None {
+            self.mobile.keyboard_dismissed = false;
+        }
         let title = format!("{} - MailCraft", self.title_stem());
         if title != self.sent_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

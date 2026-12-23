@@ -1397,6 +1397,7 @@ impl AccountSetup {
             .char_limit(SECRET)
             .hint_text(hint.to_owned());
         let resp = ui.add(edit);
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Password);
         pass.field(&resp);
     }
 
@@ -1485,6 +1486,8 @@ fn field(ui: &mut Ui, pass: &mut Pass, key: &'static str, label: &str, value: &m
         .char_limit(limit)
         .hint_text(hint.to_owned());
     let resp = ui.add(edit);
+    let kind = if matches!(key, "email" | "username") { crate::mobile::ImeKind::Email } else { crate::mobile::ImeKind::Normal };
+    crate::mobile::note_ime_focus(ui, &resp, kind);
     pass.field(&resp);
     resp
 }

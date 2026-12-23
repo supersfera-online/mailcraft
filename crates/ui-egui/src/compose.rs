@@ -34,6 +34,7 @@ fn field_at(ui: &mut Ui, label: &str, text: &str, hint: &str, focus: bool) -> (O
         .vertical_align(egui::Align::Center)
         .desired_width(edit_rect.width());
     let resp = ui.put(edit_rect, edit);
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal);
     if focus {
         resp.request_focus();
     }
@@ -106,6 +107,7 @@ fn recipient_field(app: &mut MailApp, ui: &mut Ui, key: &str, label: &str, text:
         });
     }
     let (changed, at, resp) = field_at(ui, label, text, hint, focus);
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Email);
     let mut now = changed.clone().unwrap_or_else(|| text.to_string());
     if open {
         let shown = egui::Area::new(store.with(key)).order(egui::Order::Foreground).fixed_pos(pos2(at.min.x, at.max.y + 2.0)).show(ui.ctx(), |ui| {
@@ -371,7 +373,11 @@ pub(crate) fn show_mobile(app: &mut MailApp, ui: &mut Ui) {
         let ui = &mut actions;
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         if crate::mobile::touch_icon_button(ui, app, "mobileBack", 0, "back", tl!("Close (the draft stays as last saved)"), true).clicked() {
-            let _ = app.run("compose.close", json!({}));
+            if c.dirty {
+                app.dialog = crate::dialogs::Dialog::open("discardDraft", app, &json!({}));
+            } else {
+                let _ = app.run("compose.close", json!({}));
+            }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
