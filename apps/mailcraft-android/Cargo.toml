@@ -1,0 +1,43 @@
+[package]
+name = "mailcraft-android"
+description = "MailCraft Android app (eframe + wgpu over android-activity GameActivity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "mailcraft_android"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "mailcraft-android"
+path = "src/main.rs"
+
+# The workspace keeps `unsafe_code = "forbid"` untouched. `android-activity 0.6` links against
+# `extern "Rust" { pub fn android_main(app: AndroidApp); }`, which in Rust 2024 requires the
+# `#[unsafe(no_mangle)]` attribute on that single entry point. This crate sets `unsafe_code = "deny"`,
+# carries `#[forbid(unsafe_code)]` on every submodule, and isolates `#[expect(unsafe_code)]`
+# exclusively to the `#[unsafe(no_mangle)]` attribute on `android_main` (zero `unsafe {}` blocks).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[dependencies]
+mailcraft-time = { workspace = true }
+mailcraft-model = { workspace = true }
+mailcraft-engine = { workspace = true }
+mailcraft-ui-egui = { workspace = true }
+egui = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "persistence", "android-game-activity"] }
+android-activity = { version = "0.6", features = ["game-activity"] }
+android_logger = { version = "0.15", default-features = false }
