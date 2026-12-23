@@ -2,7 +2,7 @@
 
 **Stage: early alpha** · next: beta, as [`CONTEXT.md`](CONTEXT.md) defines it, by the plan in [`docs/plans/roadmap-reset.md`](docs/plans/roadmap-reset.md)
 
-> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (Android development baseline) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (Android host, AND12) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
 
 MailCraft aims for complete parity with Microsoft Outlook, then goes further on speed, openness,
 privacy and agent control. This page is the summary; the assessment is
@@ -51,6 +51,7 @@ when needed; system notifications and Copy diagnostics; then a beta run with tes
 
 | Date | What landed |
 |---|---|
+| 2026-12-23 | AND12: Android host `apps/mailcraft-android` runs the shared Mail UI. Narrow Mail is one pane with a folder drawer. Foreground IMAP/SMTP, private files and Keystore are in place. Microsoft sign-in, background work, notifications and remote control stay outside this milestone. Desktop, CLI and wasm builds are unchanged. |
 | 2026-12-23 | AND1: Android development in the fork starts with the shared Rust engine and egui UI. `mailcraft-net` checks for arm64-v8a and x86_64 with NDK r27d. The first target is foreground IMAP/SMTP; Microsoft sign-in, background work, notifications and remote control are outside this milestone. |
 | 2026-10-15 | D1 (Copy Diagnostics in the title bar; [spec](docs/specs/copy-diagnostics-button.md), [plan](docs/plans/copy-diagnostics-button.md)): a "Copy Diagnostics" pill at the right of the title bar, beside the account picture, runs the same command as Help › Copy Diagnostics, so testers find it; nothing new is collected and nothing is sent |
 | 2026-10-15 | R4.5 (rich signatures with a logo, #37; [spec](docs/specs/r4-5-signatures.md), [plan](docs/plans/r4-5-signatures.md)): a signature is rich text with up to 10 PNG, JPEG or GIF pictures (256 KB each, 512 KB together, checked by their own bytes), in line or picture beside text (the two-cell table) or above it; each account has one for new mail and one for replies and forwards, and a mailbox of 0.3.0 keeps its one for both. New mail gets it after a blank line, a reply above the original; changing From swaps it unless it was edited; Message › Signature replaces it or goes at the caret. Sent as HTML its pictures are inline parts (`multipart/related`), in plain text its words and each picture's description. File › Signatures edits it with the composer's own editor (font and colour, which the composer has too; Insert and Paste Picture, a dropped file, a picture's width by its corner, its description, the layout, the size total), makes one from details (name, title, organisation, phone, mobile, email, website, address, logo; working `tel:`, `mailto:` and `https:` links, laid out again until edited by hand) and previews it as recipients see it and in plain text. Paste keeps the first font family's name (added to the style whitelist for that alone). Also: typing in a message goes on after the window was left (#60) |
