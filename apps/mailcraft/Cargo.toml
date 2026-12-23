@@ -20,7 +20,7 @@ mailcraft-ui-egui = { workspace = true }
 mailcraft-control-key = { workspace = true }
 # Sockets: Send/Receive runs on a background thread.
 mailcraft-net = { workspace = true }
-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "links"] }
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
 egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
@@ -59,12 +59,15 @@ keyring = { version = "3.6", default-features = false, features = ["async-secret
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control", "image-data"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The control server's random key.
+getrandom = "0.3"
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
+eframe = { workspace = true, features = ["wayland", "x11", "links"] }
 rfd = { workspace = true }
 # Waits for an `rfd::AsyncFileDialog` on a background thread (the dialogs don't block the UI);
 # rfd itself already depends on it.
 pollster = "0.4"
-# The control server's random key.
-getrandom = "0.3"
 # Opens Microsoft's sign-in and approval pages in the system's browser, and says when no browser
 # could be started (egui's own way of opening a link doesn't). Already in the tree: eframe's
 # `links` feature runs on it.

@@ -36,6 +36,7 @@ mod graphics;
 mod logging;
 mod picture_cache;
 mod secrets;
+#[cfg(not(target_os = "android"))]
 mod single_instance;
 
 use std::path::PathBuf;
@@ -58,7 +59,7 @@ struct App(
     Option<WindowGeometry>,
     Option<control_server::KeyFile>,
     file_dialogs::Launcher,
-    Option<single_instance::Guard>,
+    #[cfg(not(target_os = "android"))] Option<single_instance::Guard>,
     #[cfg(target_os = "macos")] fmv_macos_events::Inbox,
 );
 
@@ -68,6 +69,7 @@ impl eframe::App for App {
         apple_events::poll(&self.5, &mut self.0, ctx);
         // MailCraft was started again (the shortcut, a `mailto:` link, a file opened from the
         // file manager): what it was started with opens here, and the window comes forward.
+        #[cfg(not(target_os = "android"))]
         if let Some(asked) = self.4.as_ref().and_then(single_instance::Guard::handed_over) {
             for what in &asked {
                 self.0.open_path(what);
@@ -111,6 +113,7 @@ impl eframe::App for App {
         if let Some(key_file) = &self.2 {
             key_file.remove();
         }
+        #[cfg(not(target_os = "android"))]
         if let Some(guard) = &self.4 {
             guard.close();
         }
@@ -235,12 +238,21 @@ fn microsoft_client_id() -> String {
 /// started is known of, instead of leaving the owner looking at a page that waits.) The address
 /// is not for the log: it names who is signing in.
 fn open_in_browser(url: &str) -> bool {
-    match webbrowser::open(url) {
-        Ok(()) => true,
-        Err(e) => {
-            log::warn!("couldn't start a browser for Microsoft's page ({:?})", e.kind());
-            false
+    #[cfg(not(target_os = "android"))]
+    {
+        match webbrowser::open(url) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("couldn't start a browser for Microsoft's page ({:?})", e.kind());
+                false
+            }
         }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = url;
+        log::warn!("opening an external browser from the desktop shell is not available on Android");
+        false
     }
 }
 
@@ -751,7 +763,7 @@ fn free_busy(request: FreeBusyRequest) -> FreeBusyResult {
 /// (`file_dialogs`); everything that opens a socket (Send/Receive, signing in, finding a domain's
 /// mail servers, checking an account), each on a background thread; and the credential store.
 /// `kept_pictures` is where downloaded pictures are kept between runs, when they are.
-fn services(file_dialog: file_dialogs::Hook, ctx: egui::Context, kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>) -> Services {
+fn services(file_dialog: Option<file_dialogs::Hook>, ctx: egui::Context, kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>) -> Services {
     let pictures_ctx = ctx.clone();
     let pictures_kept = kept_pictures.clone();
     let busy_ctx = ctx.clone();
@@ -761,7 +773,7 @@ fn services(file_dialog: file_dialogs::Hook, ctx: egui::Context, kept_pictures: 
     let sync_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancel = sync_cancel.clone();
     Services {
-        file_dialog: Some(file_dialog),
+        file_dialog,
         // Mail arrives in pieces as the run goes (what was sent, then folder by folder), through a
         // channel short enough that a busy window holds the run back instead of piling pieces up.
         sync: Some(Box::new(move |request| {
@@ -892,6 +904,7 @@ fn background_saver(ctx: &egui::Context, path: &std::path::Path) -> Option<Box<d
 
 /// Said when the mailbox is open in a MailCraft that doesn't answer: opening it a second time
 /// would let two windows save over each other, so this start ends here.
+#[cfg(not(target_os = "android"))]
 fn already_open() {
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
@@ -923,18 +936,21 @@ fn main() -> eframe::Result {
     }
     // One window per mailbox file: started again, MailCraft hands what it was started with to
     // the window that has the mailbox and exits. The sample keeps no file, so it isn't guarded.
-    let kept = if sample { None } else { mailbox_path.clone().or_else(|| default_mailbox_path().filter(|_| prefs_enabled())) };
-    let guard = match kept {
-        Some(path) => match single_instance::start(&path, &files) {
-            single_instance::Start::First(guard) => Some(guard),
-            single_instance::Start::Handed => return Ok(()),
-            single_instance::Start::Unreachable(why) => {
-                log::error!("MailCraft already has {} open and can't be reached: {why}", path.display());
-                already_open();
-                return Ok(());
-            }
-        },
-        None => None,
+    #[cfg(not(target_os = "android"))]
+    let guard = {
+        let kept = if sample { None } else { mailbox_path.clone().or_else(|| default_mailbox_path().filter(|_| prefs_enabled())) };
+        match kept {
+            Some(path) => match single_instance::start(&path, &files) {
+                single_instance::Start::First(guard) => Some(guard),
+                single_instance::Start::Handed => return Ok(()),
+                single_instance::Start::Unreachable(why) => {
+                    log::error!("MailCraft already has {} open and can't be reached: {why}", path.display());
+                    already_open();
+                    return Ok(());
+                }
+            },
+            None => None,
+        }
     };
     // The log file lives in the settings directory, next to the preferences; opened after the
     // arguments, so `--version` leaves no file behind. Runs without preferences (agents' test
@@ -1019,6 +1035,7 @@ fn main() -> eframe::Result {
             for f in files {
                 app.open_path(&f);
             }
+            #[cfg(not(target_os = "android"))]
             if let Some(guard) = &guard {
                 guard.wake(&cc.egui_ctx);
             }
@@ -1027,6 +1044,7 @@ fn main() -> eframe::Result {
                 restored,
                 key_file,
                 dialogs,
+                #[cfg(not(target_os = "android"))]
                 guard,
                 #[cfg(target_os = "macos")]
                 apple_events.connect(&cc.egui_ctx),

@@ -8,30 +8,41 @@
 //!
 //! [`Services::file_dialog`]: mailcraft_ui_egui::Services::file_dialog
 
+#[cfg(not(target_os = "android"))]
 use std::future::Future;
+#[cfg(not(target_os = "android"))]
 use std::pin::Pin;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::Receiver;
+#[cfg(not(target_os = "android"))]
+use std::sync::mpsc::{Sender, channel};
 
 use mailcraft_ui_egui::FileDialogRequest;
 
 /// A dialog the app asked for, with the channel its answer goes back through.
+#[cfg(not(target_os = "android"))]
 type Request = (FileDialogRequest, Sender<Option<String>>);
 
 /// The `Services::file_dialog` hook.
 pub type Hook = Box<dyn Fn(FileDialogRequest) -> Receiver<Option<String>>>;
 
 /// A picker's answer, waited for off the UI thread.
+#[cfg(not(target_os = "android"))]
 type Picking = Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>;
 
 /// Shows the dialogs the app queued; lives in the eframe app, which has the window.
+#[cfg(not(target_os = "android"))]
 pub struct Launcher {
     queue: Receiver<Request>,
     ctx: egui::Context,
 }
 
+#[cfg(target_os = "android")]
+pub struct Launcher;
+
 /// The hook for [`Services::file_dialog`](mailcraft_ui_egui::Services::file_dialog) and the
 /// launcher that shows what it queues.
-pub fn hook(ctx: &egui::Context) -> (Hook, Launcher) {
+#[cfg(not(target_os = "android"))]
+pub fn hook(ctx: &egui::Context) -> (Option<Hook>, Launcher) {
     let (queue_tx, queue) = channel::<Request>();
     let hook: Hook = Box::new(move |req| {
         let (answer, rx) = channel();
@@ -39,9 +50,15 @@ pub fn hook(ctx: &egui::Context) -> (Hook, Launcher) {
         let _ = queue_tx.send((req, answer));
         rx
     });
-    (hook, Launcher { queue, ctx: ctx.clone() })
+    (Some(hook), Launcher { queue, ctx: ctx.clone() })
 }
 
+#[cfg(target_os = "android")]
+pub fn hook(_ctx: &egui::Context) -> (Option<Hook>, Launcher) {
+    (None, Launcher)
+}
+
+#[cfg(not(target_os = "android"))]
 impl Launcher {
     /// Show the queued dialogs with the window as their parent, so the portal (or the system)
     /// keeps them on top of it. Call after every pass that may ask for one.
@@ -67,8 +84,14 @@ impl Launcher {
     }
 }
 
+#[cfg(target_os = "android")]
+impl Launcher {
+    pub fn show(&self, _parent: &eframe::Frame) {}
+}
+
 /// The file types Open offers, by what the file is for: a mailbox to open, something to import,
 /// or anything at all to attach.
+#[cfg(not(target_os = "android"))]
 fn open_filters(d: rfd::AsyncFileDialog, purpose: &str) -> rfd::AsyncFileDialog {
     match purpose {
         "mailbox" => d.add_filter("MailCraft mailbox", &["mailcraft", "json"]).add_filter("All files", &["*"]),

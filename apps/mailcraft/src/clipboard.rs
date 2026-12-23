@@ -11,23 +11,34 @@
 //! One clipboard is opened at the first copy or paste and kept: on X11 and Wayland what was
 //! copied is served from this program for as long as it holds the clipboard.
 
+#[cfg(not(target_os = "android"))]
 use std::cell::RefCell;
 
 use mailcraft_ui_egui::RichClipboard;
 
 /// The most HTML one paste takes, in bytes (the engine's own limit).
+#[cfg(not(target_os = "android"))]
 const MAX_HTML: usize = 4 << 20;
 
 /// The system's clipboard.
 pub fn board() -> Option<Box<dyn RichClipboard>> {
-    Some(Box::new(Board::default()))
+    #[cfg(not(target_os = "android"))]
+    {
+        Some(Box::new(Board::default()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        None
+    }
 }
 
+#[cfg(not(target_os = "android"))]
 #[derive(Default)]
 struct Board {
     open: RefCell<Option<arboard::Clipboard>>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Board {
     fn with<R>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> Result<R, arboard::Error>) -> Result<R, String> {
         let mut open = self.open.try_borrow_mut().map_err(|_| "the clipboard is busy".to_string())?;
@@ -41,6 +52,7 @@ impl Board {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl RichClipboard for Board {
     fn put(&self, html: &str, text: &str) -> Result<(), String> {
         let r = self.with(|b| b.set().html(html, Some(text)));
@@ -63,9 +75,11 @@ impl RichClipboard for Board {
 }
 
 /// The largest side of a picture taken from the clipboard, in pixels.
+#[cfg(any(not(target_os = "android"), test))]
 const MAX_SIDE: usize = 4096;
 
 /// RGBA pixels as PNG; nothing when they are not a picture of a size that is taken.
+#[cfg(any(not(target_os = "android"), test))]
 fn png(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || rgba.len() != width.checked_mul(height)?.checked_mul(4)? {
         return None;
@@ -79,6 +93,7 @@ fn png(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
 /// The HTML itself out of what a clipboard hands over. Windows' "HTML Format" can come with its
 /// header (`Version:0.9 StartHTML:… <html>… <!--StartFragment-->…<!--EndFragment-->…`): then
 /// what was copied is the fragment between the markers, else everything from the first tag.
+#[cfg(any(not(target_os = "android"), test))]
 fn fragment(html: &str) -> &str {
     if !html.starts_with("Version:") {
         return html;
