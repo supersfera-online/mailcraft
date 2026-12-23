@@ -45,7 +45,8 @@ fn main() {
 pub fn run(activity: android_activity::AndroidApp) -> eframe::Result {
     let mut options = eframe::NativeOptions { android_app: Some(activity), renderer: eframe::Renderer::Wgpu, ..Default::default() };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::VULKAN | eframe::wgpu::Backends::GL;
+        // Only one backend can connect to an Android native window at once.
+        setup.instance_descriptor.backends = if crate::ime::use_vulkan() { eframe::wgpu::Backends::VULKAN } else { eframe::wgpu::Backends::GL };
     }
     eframe::run_native("MailCraft", options, Box::new(|cc| Ok(Box::new(AndroidApp(crate::create_app(&cc.egui_ctx))))))
 }

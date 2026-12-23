@@ -11,6 +11,10 @@ use jni::{
 };
 use mailcraft_ui_egui::MailApp;
 
+pub fn use_vulkan() -> bool {
+    activity(|env, class| env.call_static_method(class, jni_str!("useVulkan"), jni_sig!("()Z"), &[])?.z()).unwrap_or(false)
+}
+
 fn activity<T>(call: impl FnOnce(&mut Env<'_>, &JClass<'_>) -> Result<T>) -> Result<T> {
     // android-activity sets android_main's context class loader to the app's loader.
     JavaVM::singleton()?.attach_current_thread(|env| {

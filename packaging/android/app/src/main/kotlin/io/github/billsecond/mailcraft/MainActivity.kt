@@ -1,6 +1,7 @@
 package io.github.billsecond.mailcraft
 
 import android.app.NativeActivity
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,8 @@ import android.window.OnBackInvokedDispatcher
 class MainActivity : NativeActivity() {
     companion object {
         @Volatile private var current: MainActivity? = null
+        @Volatile private var vulkan = false
+        @JvmStatic fun useVulkan() = vulkan
 
         // Called on android_main. Never block on Android's UI thread: NativeActivity
         // may itself be waiting for android_main during a lifecycle transition.
@@ -54,6 +57,10 @@ class MainActivity : NativeActivity() {
     @Volatile private var insets = "0,0,0,0"
 
     override fun onCreate(state: Bundle?) {
+        // Decide before NativeActivity starts the Rust thread. Emulator SwiftShader
+        // cannot read the shader source metadata produced by debug wgpu builds.
+        vulkan = Build.HARDWARE !in setOf("ranchu", "goldfish") &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000)
         super.onCreate(state)
         editor = Editor()
         addContentView(editor, ViewGroup.LayoutParams(1, 1))
