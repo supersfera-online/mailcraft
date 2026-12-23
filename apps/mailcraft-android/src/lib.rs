@@ -8,6 +8,7 @@
 mod android;
 pub mod app;
 pub mod paths;
+pub mod secrets;
 pub mod sync;
 
 /// Entry point called by `android-activity`'s `GameActivity` glue thread.

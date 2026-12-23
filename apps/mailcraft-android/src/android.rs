@@ -3,15 +3,20 @@
 
 use android_activity::AndroidApp;
 use mailcraft_ui_egui::MailApp;
+use mailcraft_ui_egui::mobile::ImeKind;
 
 use crate::app::{build_app, diagnostics_report, initial_mailbox, insets_from_content_rect};
 use crate::paths::{AndroidPaths, DATA_DIR_ENV, background_saver};
+use crate::secrets::{AbstractSocketBridge, store_from_env};
 use crate::sync;
 
 struct AndroidEframeApp {
     app: MailApp,
     android_app: AndroidApp,
     paths: Option<AndroidPaths>,
+    bridge: Option<AbstractSocketBridge>,
+    last_ime_kind: ImeKind,
+    last_insets_poll: f64,
     saved_prefs_json: String,
     last_prefs_check: f64,
 }
@@ -23,8 +28,29 @@ impl AndroidEframeApp {
         let screen = ctx.content_rect();
         let surface_w = screen.width() * ppp;
         let surface_h = screen.height() * ppp;
-        let insets = insets_from_content_rect(surface_w, surface_h, content.left, content.top, content.right, content.bottom, ppp);
+        let mut insets = insets_from_content_rect(surface_w, surface_h, content.left, content.top, content.right, content.bottom, ppp);
+
+        let now = mailcraft_ui_egui::now_ms();
+        if now - self.last_insets_poll >= 120.0 {
+            self.last_insets_poll = now;
+            if let Some(bridge) = &self.bridge
+                && let Some((win_insets, ime_bottom)) = bridge.query_insets(ppp)
+            {
+                insets = insets.max_with(win_insets);
+                self.app.keyboard_inset = ime_bottom;
+            }
+        }
         self.app.safe_insets = insets;
+    }
+
+    fn sync_ime_kind(&mut self) {
+        let kind = self.app.ime_kind();
+        if kind != self.last_ime_kind {
+            self.last_ime_kind = kind;
+            if let Some(bridge) = &self.bridge {
+                bridge.set_ime_kind(kind);
+            }
+        }
     }
 
     fn flush_state(&mut self) {
@@ -78,6 +104,7 @@ impl eframe::App for AndroidEframeApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+        self.sync_ime_kind();
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
@@ -125,7 +152,14 @@ pub fn run(android_app: AndroidApp) {
                 Some(p) => p.open_mailbox(),
                 None => (initial_mailbox(), None, 0),
             };
-            let services = sync::services(cc.egui_ctx.clone(), None, None, None, Box::new(diagnostics_report));
+            let (secrets_store, bridge) = match store_from_env() {
+                Some((s, b)) => (Some(s), Some(b)),
+                None => {
+                    log::warn!("Android Keystore bridge env vars not present; credentials will not persist");
+                    (None, None)
+                }
+            };
+            let services = sync::services(cc.egui_ctx.clone(), secrets_store, None, None, Box::new(diagnostics_report));
             let mut app = build_app(mailbox, save_path, services);
             if let Some(path) = &app.session.path {
                 app.services.saver = background_saver(&cc.egui_ctx, path);
@@ -137,7 +171,16 @@ pub fn run(android_app: AndroidApp) {
                 p.load_prefs(&mut app);
             }
             let saved_prefs_json = serde_json::to_string(&app.prefs()).unwrap_or_default();
-            Ok(Box::new(AndroidEframeApp { app, android_app, paths, saved_prefs_json, last_prefs_check: 0.0 }))
+            Ok(Box::new(AndroidEframeApp {
+                app,
+                android_app,
+                paths,
+                bridge,
+                last_ime_kind: ImeKind::None,
+                last_insets_poll: 0.0,
+                saved_prefs_json,
+                last_prefs_check: 0.0,
+            }))
         }),
     ) {
         log::error!("eframe::run_native exited with error: {e}");
