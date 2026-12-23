@@ -454,6 +454,11 @@ pub fn paint(p: &Painter, r: Rect, name: &str, c: Color32, accent: Color32) {
                 pen.line(&[(7.0, y), (17.0, y)]);
             }
         }
+        "menu" => {
+            for y in [5.5, 10.0, 14.5] {
+                pen.line(&[(3.5, y), (16.5, y)]);
+            }
+        }
         "reset" => {
             pen.arc(10.0, 10.0, 6.0, 30.0, 330.0, c);
             pen.fill(&[(14.0, 4.5), (17.8, 7.5), (13.6, 8.6)], c);

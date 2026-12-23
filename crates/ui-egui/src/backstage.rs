@@ -69,15 +69,19 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(760.0);
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                match app.ui.backstage_page.as_str() {
-                    "open" => open(app, ui, &t),
-                    "options" => options(app, ui, &t),
-                    "signatures" => crate::signatures::page(app, ui, &t),
-                    "about" => about(app, ui, &t),
-                    _ => info(app, ui, &t),
-                }
+                show_page(app, ui, &t);
             });
         });
+}
+
+pub(crate) fn show_page(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
+    match app.ui.backstage_page.as_str() {
+        "open" => open(app, ui, t),
+        "options" => options(app, ui, t),
+        "signatures" => crate::signatures::page(app, ui, t),
+        "about" => about(app, ui, t),
+        _ => info(app, ui, t),
+    }
 }
 
 fn heading(ui: &mut Ui, text: &str, t: &Tokens) {
@@ -105,11 +109,15 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     section(ui, tl!("Accounts"), t);
     let accounts = app.session.mailbox.accounts.clone();
     for a in &accounts {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 58.0), Sense::hover());
+        let card_w = ui.available_width().min(560.0);
+        let compact_card = card_w < 440.0;
+        let card_h = if compact_card { 98.0 } else { 58.0 };
+        let (r, _) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::hover());
         ui.painter().rect(r, 6.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-        crate::widgets::avatar(ui, pos2(r.min.x + 30.0, r.center().y), 17.0, &a.address());
+        let text_w = if compact_card { (r.width() - 72.0).max(40.0) } else { (r.width() - 240.0).max(40.0) };
+        crate::widgets::avatar(ui, pos2(r.min.x + 30.0, r.min.y + 29.0), 17.0, &a.address());
         let title = if a.email.is_empty() { tl!("Local mailbox").to_string() } else { a.address().full() };
-        crate::theme::paint_clipped(ui.painter(), pos2(r.min.x + 58.0, r.min.y + 20.0), r.width() - 240.0, &title, semibold(13.0), t.text);
+        crate::theme::paint_clipped(ui.painter(), pos2(r.min.x + 58.0, r.min.y + 20.0), text_w, &title, semibold(13.0), t.text);
         let server = |s: &Option<mailcraft_model::Server>| {
             s.as_ref().map(|s| format!("{}{}", s.host, if s.security == Security::None { tl!(" (not encrypted)") } else { "" }))
         };
@@ -129,7 +137,7 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
                 }
             }
         };
-        crate::theme::paint_clipped(ui.painter(), pos2(r.min.x + 58.0, r.min.y + 39.0), r.width() - 240.0, &detail, regular(11.5), t.text_dim);
+        crate::theme::paint_clipped(ui.painter(), pos2(r.min.x + 58.0, r.min.y + 39.0), text_w, &detail, regular(11.5), t.text_dim);
         // Sending, calendar and contacts through Microsoft wait for the owner's say-so.
         if app.graph_consent_needed(a.id) {
             let link = ui.link(tl!("Connect calendar and contacts")).on_hover_text(tl!(
@@ -140,13 +148,21 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
             }
         }
         if !a.email.is_empty() {
-            let br = Rect::from_min_size(pos2(r.max.x - 168.0, r.center().y - 13.0), vec2(74.0, 26.0));
+            let br = if compact_card {
+                Rect::from_min_size(pos2(r.min.x + 12.0, r.max.y - 38.0), vec2(96.0, 30.0))
+            } else {
+                Rect::from_min_size(pos2(r.max.x - 168.0, r.center().y - 13.0), vec2(74.0, 26.0))
+            };
             if ui.put(br, egui::Button::new(tl!("Settings"))).on_hover_text(tl!("Change this account's name, servers and sign-in")).clicked() {
                 let _ = app.run("ui.dialog", json!({"name": "account", "id": a.id}));
             }
         }
         if accounts.len() > 1 {
-            let br = Rect::from_min_size(pos2(r.max.x - 86.0, r.center().y - 13.0), vec2(74.0, 26.0));
+            let br = if compact_card {
+                Rect::from_min_size(pos2(r.min.x + 116.0, r.max.y - 38.0), vec2(96.0, 30.0))
+            } else {
+                Rect::from_min_size(pos2(r.max.x - 86.0, r.center().y - 13.0), vec2(74.0, 26.0))
+            };
             if ui.put(br, egui::Button::new(tl!("Remove"))).on_hover_text(tl!("Remove this account and the mail kept for it here")).clicked() {
                 let _ = app.run("account.remove", json!({"id": a.id}));
             }

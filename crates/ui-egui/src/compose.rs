@@ -347,3 +347,122 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
         });
     });
 }
+
+/// Full-screen phone composer: compact 52 dp top bar with 48 dp touch buttons, touch-friendly
+/// recipient and subject fields, and scrollable body.
+pub(crate) fn show_mobile(app: &mut MailApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let Some(c) = Shown::of(app) else { return };
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+    let title = match c.mode {
+        ComposeMode::New => tl!("New message"),
+        ComposeMode::Reply => tl!("Reply"),
+        ComposeMode::ReplyAll => tl!("Reply all"),
+        ComposeMode::Forward => tl!("Forward"),
+        ComposeMode::Draft => tl!("Draft"),
+    };
+
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), crate::mobile::TOP_BAR_H), Sense::hover());
+    ui.painter().rect_filled(bar, 0.0, t.title_bar);
+    let mut actions =
+        ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(4.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    {
+        let ui = &mut actions;
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        if crate::mobile::touch_icon_button(ui, app, "mobileBack", 0, "back", tl!("Close (the draft stays as last saved)"), true).clicked() {
+            let _ = app.run("compose.close", json!({}));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            let (send_r, send_resp) = ui.allocate_exact_size(vec2(72.0, crate::mobile::TOUCH_TARGET - 4.0), Sense::click());
+            app.hit.add("mobileComposeSend", 0, send_r);
+            let fill = if send_resp.is_pointer_button_down_on() || send_resp.hovered() { t.accent_text } else { t.accent };
+            ui.painter().rect_filled(send_r.shrink2(vec2(2.0, 4.0)), 6.0, fill);
+            ui.painter().text(send_r.center(), Align2::CENTER_CENTER, tl!("Send"), crate::theme::semibold(13.5), t.on_accent);
+            send_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("Send")));
+            if send_resp.clicked() {
+                let _ = app.run("compose.send", json!({}));
+            }
+
+            let more_resp = crate::mobile::touch_icon_button(ui, app, "mobileOverflow", 3, "more", tl!("More actions"), true);
+            egui::Popup::menu(&more_resp).show(|ui| {
+                ui.set_min_width(190.0);
+                crate::widgets::mi(ui, app, "Attach", "ui.attach", json!({}));
+                crate::widgets::mi(ui, app, "Save draft", "compose.saveDraft", json!({}));
+                ui.separator();
+                crate::widgets::mi(ui, app, "Discard", "compose.discard", json!({}));
+            });
+
+            if crate::mobile::touch_icon_button(ui, app, "mobileComposeSave", 0, "saveDraft", tl!("Save draft"), c.dirty || !c.draft).clicked() {
+                let _ = app.run("compose.saveDraft", json!({}));
+            }
+
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(egui::RichText::new(title).font(crate::theme::semibold(15.5)).color(t.text)).truncate());
+            });
+        });
+    }
+    ui.painter().line_segment([pos2(bar.min.x, bar.max.y), pos2(bar.max.x, bar.max.y)], Stroke::new(1.0, t.border));
+
+    let fresh = !c.dirty && ui.memory(|m| m.focused().is_none());
+    let focus_to = fresh && c.to.is_empty();
+
+    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("mobile_compose_scroll").show(ui, |ui| {
+        if app.session.mailbox.accounts.len() > 1 {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+            ui.painter().text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, tl!("From"), regular(12.5), t.text_dim);
+            let current = app.session.mailbox.account(c.account).map(|a| a.address().full()).unwrap_or_default();
+            let pick = Rect::from_min_max(pos2(r.min.x + 12.0 + LABEL_W, r.min.y + 4.0), pos2(r.max.x - 12.0, r.max.y - 4.0));
+            let resp = ui.interact(pick, ui.id().with("mobile_compose_from"), Sense::click());
+            paint_clipped(ui.painter(), pos2(pick.min.x, pick.center().y), pick.width(), &format!("{current} ▾"), regular(13.5), t.text);
+            let accounts: Vec<(u64, String)> = app.session.mailbox.accounts.iter().map(|a| (a.id, a.address().full())).collect();
+            egui::Popup::menu(&resp).show(|ui| {
+                for (id, label) in accounts {
+                    if ui.selectable_label(id == c.account, label).clicked() {
+                        let _ = app.execute("compose.set", json!({"account": id}));
+                        ui.close();
+                    }
+                }
+            });
+            ui.painter().line_segment([pos2(r.min.x + 12.0, r.max.y), pos2(r.max.x - 12.0, r.max.y)], Stroke::new(1.0, t.border));
+        }
+
+        let hint = tl!("Names or addresses, separated by ;");
+        for (key, label, text, show) in
+            [("to", "To", &c.to, true), ("cc", "Cc", &c.cc, true), ("bcc", "Bcc", &c.bcc, !c.bcc.is_empty() || app.compose_bcc)]
+        {
+            if !show {
+                continue;
+            }
+            recipient_field(app, ui, key, tl!(label), text, hint, key == "to" && focus_to);
+        }
+        if let Some(new) = field(ui, tl!("Subject"), &c.subject, "", false) {
+            let _ = app.execute("compose.set", json!({"subject": new}));
+        }
+
+        if !c.attachments.is_empty() {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 }).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (i, (name, size)) in c.attachments.iter().enumerate() {
+                        let label = format!("{name} ({size})");
+                        if ui.button(format!("{label} ×")).clicked() {
+                            let _ = app.execute("compose.removeAttachment", json!({"index": i}));
+                        }
+                    }
+                });
+            });
+        }
+
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 16 }).show(ui, |ui| {
+            let room = (ui.available_height() - 26.0).max(160.0);
+            editor::show(app, ui, room, fresh && !focus_to);
+            if c.quote {
+                ui.add_space(8.0);
+                crate::reading::show_quote(app, ui);
+            }
+        });
+    });
+}

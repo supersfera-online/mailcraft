@@ -673,18 +673,29 @@ fn score(query: &str, label: &str, location: &str, id: &str) -> Option<u32> {
 /// closed with its close button.
 pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
     let mut open = true;
+    let screen = ctx.content_rect();
+    let narrow = crate::mobile::is_narrow_width(screen.width(), screen.height());
+    let effective_width = if narrow { width.min((screen.width() - 16.0).max(240.0)) } else { width };
+    let anchor_offset = if narrow { vec2(0.0, 0.0) } else { vec2(0.0, -40.0) };
     egui::Window::new(egui::RichText::new(title).font(semibold(14.0)))
         .id(egui::Id::new("dialog"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
-        .default_width(width)
-        .min_width(width)
-        .max_width(width)
+        .anchor(Align2::CENTER_CENTER, anchor_offset)
+        .default_width(effective_width)
+        .min_width(effective_width)
+        .max_width(effective_width)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            add(ui);
+            if narrow {
+                let max_h = (screen.height() - 96.0).max(160.0);
+                egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    add(ui);
+                });
+            } else {
+                add(ui);
+            }
         });
     open
 }

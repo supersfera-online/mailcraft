@@ -31,6 +31,7 @@ pub mod icons;
 pub mod keys;
 pub mod mail_view;
 mod meeting_dialogs;
+pub mod mobile;
 pub mod nav;
 pub mod people_view;
 pub mod reading;
@@ -663,6 +664,12 @@ pub struct MailApp {
     pub status_msg: Option<(String, f64)>,
     /// macOS: the window has no title bar; leave room for the traffic lights.
     pub integrated_titlebar: bool,
+    /// Mobile host flag (Android): enables landscape phone layout detection and touch defaults.
+    pub mobile_host: bool,
+    /// Host-provided system safe-area insets in logical dp (status bar, gesture bar, cutouts).
+    pub safe_insets: mobile::SafeInsets,
+    /// Transient phone layout navigation state (drawer, single-pane list vs reading).
+    pub(crate) mobile: mobile::MobileState,
     /// The search box's text while it is being typed.
     pub(crate) search_text: String,
     pub(crate) search_focus: bool,
@@ -793,6 +800,9 @@ impl MailApp {
             dialog: None,
             status_msg: None,
             integrated_titlebar: false,
+            mobile_host: false,
+            safe_insets: mobile::SafeInsets::default(),
+            mobile: mobile::MobileState::default(),
             search_text: String::new(),
             search_focus: false,
             compose_bcc: false,
@@ -1002,7 +1012,34 @@ impl MailApp {
             self.ui.tab = if composing { "Home".into() } else { "Message".into() };
             self.ui.backstage = false;
         }
+        if r.is_ok() {
+            match id {
+                "mail.select" => self.mobile.pane = mobile::MobilePane::Reading,
+                "folder.select" => {
+                    self.mobile.pane = mobile::MobilePane::List;
+                    self.mobile.drawer_open = false;
+                }
+                "view.mail" | "view.calendar" | "view.people" | "view.tasks" => {
+                    self.mobile.drawer_open = false;
+                }
+                "mail.delete" | "mail.archive" | "mail.move" if self.session.sel.focus().is_none() => {
+                    self.mobile.pane = mobile::MobilePane::List;
+                }
+                _ => {}
+            }
+        }
         r
+    }
+
+    /// Active layout mode for the current viewport size and host type.
+    pub fn layout_mode(&self, ctx: &egui::Context) -> mobile::LayoutMode {
+        let rect = ctx.content_rect();
+        mobile::layout_mode(rect.width(), rect.height(), self.mobile_host)
+    }
+
+    /// Whether the app is currently using the single-pane phone layout.
+    pub fn is_phone_layout(&self, ctx: &egui::Context) -> bool {
+        self.layout_mode(ctx) == mobile::LayoutMode::Phone
     }
 
     fn ui_command(&mut self, id: &str, p: &Value) -> Option<Result<Value, String>> {
@@ -2180,7 +2217,18 @@ impl MailApp {
         windows::show(self, &ctx);
         // Shortcuts first, so the frame shows what the key did.
         keys::global_shortcuts(self, &ctx);
-        if self.ui.backstage {
+        let insets = mobile::effective_insets(self, &ctx);
+        let phone = self.is_phone_layout(&ctx);
+        if phone || !insets.is_zero() {
+            mobile::reserve_insets(ui, insets, &t);
+        }
+        if phone {
+            if self.ui.backstage {
+                mobile::show_backstage(self, ui);
+            } else {
+                mobile::show(self, ui);
+            }
+        } else if self.ui.backstage {
             backstage::show(self, ui);
         } else {
             // The module bar stands beside the tabs and the ribbon, from under the title bar down

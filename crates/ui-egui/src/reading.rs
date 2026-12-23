@@ -113,11 +113,12 @@ pub fn show_message(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Pla
     invitation::bar(app, ui, m, place);
     // The body gets the part of the pane that can be seen, whatever was laid out above it: a
     // header too wide for a narrow pane must not make the text run out of sight with it.
+    let side = crate::mobile::reading_side_margin(app.is_phone_layout(&ctx));
     let room = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         // Sideways too: a data table is never squeezed below its words, so a wide one scrolls.
         egui::ScrollArea::both().auto_shrink([false, false]).id_salt(("body", m.id)).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 12, bottom: 24 }).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: side, right: side, top: 12, bottom: 24 }).show(ui, |ui| {
                 view::show(app, ui, m, place, access);
             });
         });
@@ -193,17 +194,19 @@ pub(crate) const ACTIONS: [(&str, &str, &str); 4] = [
 
 fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictures: impl FnOnce(&mut MailApp, &mut Ui, &Tokens)) {
     let t = Tokens::get(ui.ctx());
+    let phone = app.is_phone_layout(ui.ctx());
+    let left_margin = crate::mobile::reading_side_margin(phone);
     // The texts that can be selected are laid out here and painted once the pointer has had its
     // say ([`select::header`]).
     let mut fields = select::Fields::default();
-    let around = egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 12, top: 12, bottom: 10 }).show(ui, |ui| {
+    let around = egui::Frame::NONE.inner_margin(egui::Margin { left: left_margin, right: 12, top: 12, bottom: 10 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-        // Subject, with the actions on the right (a window has them in its toolbar).
+        // Subject, with the actions on the right (a window and phone top bar have them in their toolbar).
         ui.horizontal(|ui| {
             let subject = if m.subject.trim().is_empty() { tl!("(no subject)") } else { m.subject.as_str() };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                if place == Place::Pane {
+                if place == Place::Pane && !phone {
                     for (icon, tip, id) in ACTIONS.iter().rev() {
                         let sc = crate::widgets::shortcut_text(app, id);
                         if crate::widgets::icon_button(ui, icon, &format!("{} ({sc})", tl!(tip)), 17.0, true).clicked() {

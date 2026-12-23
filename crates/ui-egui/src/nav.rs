@@ -105,6 +105,10 @@ const MAX_ROWS: usize = 4000;
 
 /// The folders of `account` as the pane lists them, depth first, skipping what is under a folded
 /// one: each with its depth and whether it has subfolders.
+pub(crate) fn visible_folders(mailbox: &Mailbox, folded: &[Id], account: Id) -> Vec<(Folder, usize, bool)> {
+    visible(mailbox, folded, account)
+}
+
 fn visible(mailbox: &Mailbox, folded: &[Id], account: Id) -> Vec<(Folder, usize, bool)> {
     // By parent, in one pass over the folders however many there are, each list in order.
     let mut tree: HashMap<Option<Id>, Vec<&Folder>> = HashMap::new();
@@ -157,7 +161,7 @@ impl Count {
         }
     }
 
-    fn text(self) -> String {
+    pub(crate) fn text(self) -> String {
         match self {
             Count::Nothing => String::new(),
             Count::Unread(n) => n.to_string(),
@@ -167,6 +171,10 @@ impl Count {
 }
 
 /// How many messages each folder holds and how many of those are unread, in one pass over the mail.
+pub(crate) fn folder_tallies(mailbox: &Mailbox) -> HashMap<Id, (usize, usize)> {
+    tallies(mailbox)
+}
+
 fn tallies(mailbox: &Mailbox) -> HashMap<Id, (usize, usize)> {
     let mut out: HashMap<Id, (usize, usize)> = HashMap::new();
     for m in mailbox.messages.values() {
