@@ -1,0 +1,37 @@
+//! Android host for the shared MailCraft UI. Only the activity needs Android to build.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use mailcraft_engine::Session;
+use mailcraft_model::Mailbox;
+use mailcraft_ui_egui::{MailApp, Services, tl};
+
+#[cfg(target_os = "android")]
+pub mod activity;
+#[cfg(target_os = "android")]
+mod ime;
+
+/// Assemble the shared UI with the host's mailbox and platform services.
+pub fn create_app(ctx: &egui::Context) -> MailApp {
+    let mut app = MailApp::new(Session::new(Mailbox::with_local_account("", "")), services(ctx));
+    app.autosave = false;
+    app.status(tl!("Microsoft sign-in is unavailable on Android. Changes are kept in memory only."));
+    app
+}
+
+/// Leave sign-in absent so account setup refuses OAuth before asking for a client ID.
+pub fn services(_ctx: &egui::Context) -> Services {
+    Services::default()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn starts_local_without_microsoft_sign_in() {
+        let app = super::create_app(&egui::Context::default());
+        assert!(app.session.path.is_none());
+        assert!(!app.autosave);
+        assert!(app.services.sign_in.is_none());
+        assert!(app.services.graph.is_none());
+        assert!(app.status_msg.is_some_and(|(message, _)| message.contains("Microsoft sign-in is unavailable")));
+    }
+}

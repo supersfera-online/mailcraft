@@ -1,0 +1,26 @@
+[package]
+name = "mailcraft-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "MailCraft Android NativeActivity host"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+mailcraft-engine.workspace = true
+mailcraft-model.workspace = true
+mailcraft-ui-egui.workspace = true
+egui.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { workspace = true, features = ["default_fonts", "android-native-activity", "wgpu"] }
+# Pin the export macro: its generated Android handoff is part of activity.rs.
+bevy_derive = "=0.20.1"
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+jni = "0.22.4"
