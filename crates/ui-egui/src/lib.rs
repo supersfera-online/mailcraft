@@ -176,6 +176,12 @@ pub trait RichClipboard {
 /// Files delivered asynchronously.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 
+/// Windows limits credential size, so desktop stores split long refresh tokens
+/// into pieces of at most this many Unicode scalars.
+pub const SECRET_PIECE_CHARS: usize = 1000;
+/// All hosts bound one credential to this many pieces, even when sealed in one record.
+pub const MAX_SECRET_PIECES: usize = 16;
+
 /// The operating system's credential store ([`Services::secrets`]). Keys are `password:<address>`
 /// and `refresh:<address>`.
 pub trait SecretStore {

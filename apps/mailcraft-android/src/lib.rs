@@ -14,6 +14,8 @@ mod network;
 #[cfg(target_os = "android")]
 #[path = "../../mailcraft/src/picture_cache.rs"]
 mod picture_cache;
+#[cfg(any(test, target_os = "android"))]
+mod secrets;
 pub mod storage;
 
 /// An in-memory session for tests and for recovery when private storage failed.
@@ -29,6 +31,10 @@ pub fn services(ctx: &egui::Context) -> Services {
     let mut services = Services::default();
     #[cfg(not(target_arch = "wasm32"))]
     network::connect(ctx, &mut services);
+    #[cfg(target_os = "android")]
+    {
+        services.secrets = Some(secrets::store());
+    }
     services
 }
 

@@ -61,6 +61,7 @@ class MainActivity : NativeActivity() {
         // cannot read the shader source metadata produced by debug wgpu builds.
         vulkan = Build.HARDWARE !in setOf("ranchu", "goldfish") &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000)
+        MailSecrets.install(this)
         super.onCreate(state)
         editor = Editor()
         addContentView(editor, ViewGroup.LayoutParams(1, 1))
