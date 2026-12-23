@@ -5,7 +5,7 @@ use mailcraft_engine::ComposeMode;
 use serde_json::json;
 
 use crate::theme::{Tokens, paint_clipped, regular};
-use crate::{MailApp, icons};
+use crate::{MailApp, icons, mobile};
 
 pub(crate) mod editor;
 #[cfg(test)]
@@ -23,19 +23,25 @@ fn field_at(ui: &mut Ui, label: &str, text: &str, hint: &str, focus: bool) -> (O
     let t = Tokens::get(ui.ctx());
     let mut buf = text.to_string();
     let mut changed = None;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let phone = mobile::narrow(ui.ctx());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone { mobile::TARGET } else { 30.0 }), Sense::hover());
     ui.painter().text(pos2(r.min.x + 16.0, r.center().y), Align2::LEFT_CENTER, label, regular(12.0), t.text_dim);
-    let edit_rect = Rect::from_min_max(pos2(r.min.x + 16.0 + LABEL_W, r.min.y + 3.0), pos2(r.max.x - 12.0, r.max.y - 3.0));
+    let inset = if phone { 0.0 } else { 3.0 };
+    let edit_rect = Rect::from_min_max(pos2(r.min.x + 16.0 + LABEL_W, r.min.y + inset), pos2(r.max.x - 12.0, r.max.y - inset));
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(ui.id().with(("compose", label)))
         .frame(egui::Frame::NONE)
         .hint_text(hint)
         .font(regular(13.0))
         .vertical_align(egui::Align::Center)
-        .desired_width(edit_rect.width());
+        .desired_width(edit_rect.width().max(0.0));
+    let edit = if phone { edit.min_size(vec2(0.0, mobile::TARGET)) } else { edit };
     let resp = ui.put(edit_rect, edit);
     if focus {
         resp.request_focus();
+    }
+    if phone && (resp.gained_focus() || resp.changed()) {
+        resp.scroll_to_me(None);
     }
     if resp.changed() {
         changed = Some(buf);
@@ -108,13 +114,20 @@ fn recipient_field(app: &mut MailApp, ui: &mut Ui, key: &str, label: &str, text:
     let (changed, at, resp) = field_at(ui, label, text, hint, focus);
     let mut now = changed.clone().unwrap_or_else(|| text.to_string());
     if open {
-        let shown = egui::Area::new(store.with(key)).order(egui::Order::Foreground).fixed_pos(pos2(at.min.x, at.max.y + 2.0)).show(ui.ctx(), |ui| {
-            egui::Frame::NONE.fill(t.menu).stroke(Stroke::new(1.0, t.border_strong)).corner_radius(6.0).inner_margin(egui::Margin::same(4)).show(
-                ui,
-                |ui| {
-                    ui.set_width(at.width().clamp(240.0, 440.0));
+        // On a phone the suggestions scroll with the fields, never over the keyboard.
+        let phone = mobile::narrow(ui.ctx());
+        let mut suggestions = |ui: &mut Ui| {
+            egui::Frame::NONE
+                .fill(t.menu)
+                .stroke(Stroke::new(1.0, t.border_strong))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    if !phone {
+                        ui.set_width(at.width().clamp(240.0, 440.0));
+                    }
                     for (i, who) in st.items.iter().enumerate() {
-                        let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                        let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), if phone { mobile::TARGET } else { 26.0 }), Sense::click());
                         if i == st.selected || row.hovered() {
                             ui.painter().rect_filled(r, 4.0, if i == st.selected { t.selection } else { t.hover });
                         }
@@ -134,10 +147,20 @@ fn recipient_field(app: &mut MailApp, ui: &mut Ui, key: &str, label: &str, text:
                             take = Some(i);
                         }
                     }
-                },
-            );
+                })
+                .response
+                .rect
+        };
+        st.rect = Some(if phone {
+            suggestions(ui)
+        } else {
+            egui::Area::new(store.with(key))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(at.min.x, at.max.y + 2.0))
+                .show(ui.ctx(), suggestions)
+                .response
+                .rect
         });
-        st.rect = Some(shown.response.rect);
     } else {
         st.rect = None;
     }
@@ -202,11 +225,37 @@ impl Shown {
 }
 
 pub fn show(app: &mut MailApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
     let Some(c) = Shown::of(app) else { return };
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-    // What this is, and the actions.
+    let phone = mobile::narrow(ui.ctx());
+    if !phone {
+        actions(app, ui, &c);
+    }
+    // A message that just opened has the keyboard: To for a new one, the body for a reply.
+    let fresh = !c.dirty && ui.memory(|m| m.focused().is_none());
+    let focus_to = fresh && c.to.is_empty();
+    if !phone {
+        fields(app, ui, &c, focus_to);
+    }
+    // A phone has its own toolbar; scroll everything under it together above the keyboard.
+    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("compose_body").show(ui, |ui| {
+        if phone {
+            fields(app, ui, &c, focus_to);
+        }
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 10, bottom: 16 }).show(ui, |ui| {
+            let room = if c.quote { 8.0 * 19.0 } else { (ui.available_height() - 26.0).max(8.0 * 19.0) };
+            editor::show(app, ui, room, fresh && !focus_to);
+            if c.quote {
+                ui.add_space(8.0);
+                crate::reading::show_quote(app, ui);
+            }
+        });
+    });
+}
+
+fn actions(app: &mut MailApp, ui: &mut Ui, c: &Shown) {
+    let t = Tokens::get(ui.ctx());
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
     let title = match c.mode {
         ComposeMode::New => tl!("New message"),
@@ -248,16 +297,19 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
         });
     }
     ui.painter().line_segment([pos2(bar.min.x, bar.max.y), pos2(bar.max.x, bar.max.y)], Stroke::new(1.0, t.border));
-    // A message that just opened has the keyboard: To for a new one, the body for a reply.
-    let fresh = !c.dirty && ui.memory(|m| m.focused().is_none());
-    let focus_to = fresh && c.to.is_empty();
+}
+
+fn fields(app: &mut MailApp, ui: &mut Ui, c: &Shown, focus_to: bool) {
+    let t = Tokens::get(ui.ctx());
+    let phone = mobile::narrow(ui.ctx());
 
     // From, when there is a choice.
     if app.session.mailbox.accounts.len() > 1 {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone { mobile::TARGET } else { 30.0 }), Sense::hover());
         ui.painter().text(pos2(r.min.x + 16.0, r.center().y), Align2::LEFT_CENTER, tl!("From"), regular(12.0), t.text_dim);
         let current = app.session.mailbox.account(c.account).map(|a| a.address().full()).unwrap_or_default();
-        let pick = Rect::from_min_max(pos2(r.min.x + 16.0 + LABEL_W, r.min.y + 4.0), pos2(r.max.x - 12.0, r.max.y - 4.0));
+        let inset = if phone { 0.0 } else { 4.0 };
+        let pick = Rect::from_min_max(pos2(r.min.x + 16.0 + LABEL_W, r.min.y + inset), pos2(r.max.x - 12.0, r.max.y - inset));
         let resp = ui.interact(pick, ui.id().with("compose_from"), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(pick.expand2(vec2(4.0, 0.0)), 4.0, t.hover);
@@ -265,6 +317,10 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
         paint_clipped(ui.painter(), pos2(pick.min.x, pick.center().y), pick.width(), &format!("{current} ▾"), regular(13.0), t.text);
         let accounts: Vec<(u64, String)> = app.session.mailbox.accounts.iter().map(|a| (a.id, a.address().full())).collect();
         egui::Popup::menu(&resp).show(|ui| {
+            if phone {
+                ui.spacing_mut().interact_size.y = mobile::TARGET;
+                ui.set_max_width((r.width() - 24.0).max(0.0));
+            }
             for (id, label) in accounts {
                 if ui.selectable_label(id == c.account, label).clicked() {
                     let _ = app.execute("compose.set", json!({"account": id}));
@@ -274,6 +330,7 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
         });
         ui.painter().line_segment([pos2(r.min.x + 16.0, r.max.y), pos2(r.max.x - 12.0, r.max.y)], Stroke::new(1.0, t.border));
     }
+    let to_top = ui.cursor().top();
     let hint = tl!("Names or addresses, separated by ;");
     for (key, label, text, show) in
         [("to", "To", &c.to, true), ("cc", "Cc", &c.cc, true), ("bcc", "Bcc", &c.bcc, !c.bcc.is_empty() || app.compose_bcc)]
@@ -286,13 +343,10 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
     if let Some(new) = field(ui, tl!("Subject"), &c.subject, "", false) {
         let _ = app.execute("compose.set", json!({"subject": new}));
     }
-    if c.bcc.is_empty() && !app.compose_bcc {
+    if !phone && c.bcc.is_empty() && !app.compose_bcc {
         // A quiet way to get the Bcc line.
         let last = ui.min_rect();
-        let br = Rect::from_min_size(
-            pos2(last.max.x - 52.0, bar.max.y + if app.session.mailbox.accounts.len() > 1 { 34.0 } else { 4.0 }),
-            vec2(40.0, 22.0),
-        );
+        let br = Rect::from_min_size(pos2(last.max.x - 52.0, to_top + 4.0), vec2(40.0, 22.0));
         let resp = ui.interact(br, ui.id().with("show_bcc"), Sense::click());
         ui.painter().text(br.center(), Align2::CENTER_CENTER, tl!("Bcc"), regular(11.5), if resp.hovered() { t.accent_text } else { t.text_dim });
         if resp.clicked() {
@@ -301,14 +355,20 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
     }
 
     // Attachments, each with a way to take it off again.
-    if !c.attachments.is_empty() {
+    let picker = phone && (app.services.file_dialog.is_some() || app.services.open_async.is_some());
+    if picker || !c.attachments.is_empty() {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 12, top: 6, bottom: 6 }).show(ui, |ui| {
+            let available = ui.available_width().max(0.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if picker && ui.add(egui::Button::new(tl!("Attach")).min_size(vec2(mobile::TARGET, mobile::TARGET))).clicked() {
+                    let _ = app.run("ui.attach", json!({}));
+                }
                 for (i, (name, size)) in c.attachments.iter().enumerate() {
                     let label = format!("{name}  ({size})");
                     let w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(label.clone(), regular(12.0), t.text).size().x).min(260.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(w + 52.0, 26.0), Sense::hover());
+                    let size = if phone { vec2((w + 26.0 + mobile::TARGET).min(available), mobile::TARGET) } else { vec2(w + 52.0, 26.0) };
+                    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                     ui.painter().rect(r, 5.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                     icons::paint(
                         ui.painter(),
@@ -317,13 +377,18 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
                         t.icon,
                         t.accent,
                     );
+                    let w = if phone { (r.width() - 26.0 - mobile::TARGET).max(0.0) } else { w };
                     paint_clipped(ui.painter(), pos2(r.min.x + 26.0, r.center().y), w, &label, regular(12.0), t.text);
-                    let x = Rect::from_center_size(pos2(r.max.x - 12.0, r.center().y), vec2(18.0, 18.0));
+                    let x = if phone {
+                        Rect::from_min_size(pos2(r.max.x - mobile::TARGET, r.min.y), vec2(mobile::TARGET, mobile::TARGET))
+                    } else {
+                        Rect::from_center_size(pos2(r.max.x - 12.0, r.center().y), vec2(18.0, 18.0))
+                    };
                     let xr = ui.interact(x, ui.id().with(("unattach", i)), Sense::click());
                     if xr.hovered() {
                         ui.painter().rect_filled(x, 3.0, t.hover);
                     }
-                    icons::paint(ui.painter(), x.shrink(4.0), "close", t.text_dim, t.accent);
+                    icons::paint(ui.painter(), x.shrink(if phone { 16.0 } else { 4.0 }), "close", t.text_dim, t.accent);
                     if xr.on_hover_text(tl!("Remove")).clicked() {
                         let _ = app.execute("compose.removeAttachment", json!({"index": i}));
                     }
@@ -333,17 +398,4 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
         let r = ui.available_rect_before_wrap();
         ui.painter().line_segment([pos2(r.min.x + 16.0, r.min.y), pos2(r.max.x - 12.0, r.min.y)], Stroke::new(1.0, t.border));
     }
-
-    // The body takes what is left: the owner's text, and under it the original of a reply or
-    // forward in HTML, as the reading pane shows it.
-    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("compose_body").show(ui, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 10, bottom: 16 }).show(ui, |ui| {
-            let room = if c.quote { 8.0 * 19.0 } else { (ui.available_height() - 26.0).max(8.0 * 19.0) };
-            editor::show(app, ui, room, fresh && !focus_to);
-            if c.quote {
-                ui.add_space(8.0);
-                crate::reading::show_quote(app, ui);
-            }
-        });
-    });
 }

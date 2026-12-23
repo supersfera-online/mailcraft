@@ -31,6 +31,7 @@ pub mod icons;
 pub mod keys;
 pub mod mail_view;
 mod meeting_dialogs;
+mod mobile;
 pub mod nav;
 pub mod people_view;
 pub mod reading;
@@ -489,6 +490,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         r#"{"name": "commands"|"event"|"meeting"|"editEvent"|"contact"|"editContact"|"task"|"editTask"|"folder"|"goToDate"|"link"|"account"|"categories"|"rules"|"about"|"proposeTime"|"forwardMeeting"|"proposals", …} (account: "email"?: string to start with, or "id": number for that account's settings, and with "page": "approval" the page that says what to do when its organisation has to approve MailCraft first (as `ui.approvalHelp` opens it); proposeTime: "id"?: number (an item of the calendar) | "message": number (an invitation in the mail); forwardMeeting: "id"?: number; proposals: "id"?: number | "message": number — the first two write to other people only from their own Propose and Send buttons)"#,
     ),
     ("ui.closeDialog", "Close Dialog", "Window", "{}"),
+    ("ui.showFolders", "Show Folders", "Mail", "{}"),
+    ("ui.mailBack", "Back", "Mail", "{}"),
     ("ui.theme", "Interface Theme", "File › Options", r#"{"value": "light"|"dark"|"system"}"#),
     ("ui.interfaceSize", "Interface Size", "File › Options", r#"{"value": 80-200}"#),
     ("ui.focusSearch", "Search", "Search", "{}"),
@@ -658,6 +661,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
 pub struct MailApp {
     pub session: Session,
     pub ui: UiState,
+    phone: mobile::Page,
     pub services: Services,
     pub dialog: Option<dialogs::Dialog>,
     pub status_msg: Option<(String, f64)>,
@@ -789,6 +793,7 @@ impl MailApp {
         MailApp {
             session,
             ui: UiState::default(),
+            phone: mobile::Page::List,
             services,
             dialog: None,
             status_msg: None,
@@ -904,6 +909,7 @@ impl MailApp {
             None if id == "ui.cancelSignIn" => self.signing_in.is_some() || self.approving(),
             None if id == "ui.cancelSync" => self.sync_rx.is_some(),
             None if id == "ui.copySelection" => self.text_selection.any(),
+            None if matches!(id, "ui.showFolders" | "ui.mailBack") => self.ctx.as_ref().is_some_and(mobile::narrow),
             None => UI_COMMANDS.iter().any(|c| c.0 == id),
         }
     }
@@ -912,6 +918,10 @@ impl MailApp {
     /// input the user hasn't given yet opens its dialog; one that writes a file asks where (or, in
     /// the browser, downloads it); a failure shows in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if id == "ui.mailBack" && self.session.compose.as_ref().is_some_and(|c| c.dirty) {
+            self.dialog = dialogs::Dialog::open("discardDraft", self, &json!({}));
+            return Ok(json!({"pending": "discardDraft"}));
+        }
         // (Whether one occurrence or the series was meant when a recurring item was opened.)
         let params = dialogs::as_opened(self, id, params);
         if let Some(name) = dialogs::input_dialog(id, &params)
@@ -975,6 +985,13 @@ impl MailApp {
             None
         };
         let r = self.session.run(id, &params).map_err(|e| e.to_string());
+        if r.is_ok() && self.ctx.as_ref().is_some_and(mobile::narrow) {
+            match id {
+                "folder.select" | "mail.move" | "mail.archive" | "mail.delete" | "compose.send" => self.phone = mobile::Page::List,
+                "mail.select" if self.session.sel.messages.len() == 1 => self.phone = mobile::Page::Reading,
+                _ => {}
+            }
+        }
         // Asked for the reminders: their window comes up, due or not.
         if r.is_ok() && id == "view.reminders" {
             self.reminders.asked_for = true;
@@ -1009,6 +1026,17 @@ impl MailApp {
         let s = |k: &str| p.get(k).and_then(Value::as_str);
         let b = |k: &str| p.get(k).and_then(Value::as_bool);
         Some(match id {
+            "ui.showFolders" | "ui.mailBack" if !self.enabled(id) => Err(tl!("Only available in compact mail.").into()),
+            "ui.showFolders" => {
+                self.phone = mobile::Page::Folders;
+                Ok(json!({}))
+            }
+            "ui.mailBack" if self.session.compose.as_ref().is_some_and(|c| c.dirty) => Err(tl!("Save the draft first.").into()),
+            "ui.mailBack" if self.session.compose.is_some() => self.execute("compose.close", json!({})),
+            "ui.mailBack" => {
+                self.phone = mobile::Page::List;
+                Ok(json!({}))
+            }
             "ui.tab" => {
                 let Some(tab) = s("tab") else { return Some(Err("missing `tab`".into())) };
                 if tab == "File" {
@@ -2182,7 +2210,10 @@ impl MailApp {
         keys::global_shortcuts(self, &ctx);
         if self.ui.backstage {
             backstage::show(self, ui);
+        } else if self.session.view.module == mailcraft_engine::Module::Mail && mobile::narrow(&ctx) {
+            mobile::show(self, ui);
         } else {
+            self.phone = mobile::Page::List;
             // The module bar stands beside the tabs and the ribbon, from under the title bar down
             // to the status bar across the window's foot: both are laid out before the ribbon.
             chrome::title_bar(self, ui);

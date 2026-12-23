@@ -1,6 +1,6 @@
 # Where MailCraft falls short of Outlook
 
-> **Last reviewed:** 2026-10-15 · **Last updated:** 2026-10-15 · **Change:** minor (gap 2 and rough edges: behind the switch for testing, a Microsoft account's folders kept in step through Microsoft Graph, R3.1; gap 4: sign-ins remembered on Linux and FreeBSD through the Secret Service; Exchange Web Services removed: one way of reading Outlook's Favorites; gap 7: the compose body is rich text underneath and goes out as HTML; the rich-text editor, R4.2) · **Target:** Microsoft Outlook (Microsoft 365)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (narrow screens, AND2) · **Target:** Microsoft Outlook (Microsoft 365)
 
 Since 2026-10-14 the order of the work is [`docs/plans/roadmap-reset.md`](plans/roadmap-reset.md);
 this list stays the record of what falls short. The work list. One entry per shortfall, ranked by how much it stops an Outlook user from switching
@@ -34,6 +34,8 @@ done similar work in this code base.
 
 ## Known rough edges (small, not ranked)
 
+- Compact Mail covers the folder drawer, message list, reading and writing. Calendar,
+  People, Tasks and File still need layouts for phones.
 - A sync that hits the per-run download cap leaves the rest for the next run without saying so.
 - Server folders that disappear are not removed locally (IMAP). For an account kept in step through Graph (R3.1, behind the switch for testing) they are, with their mail, after a listing that went to its end; a listing cut short removes nothing.
 - R3.1 asks for `Mail.ReadWrite` (reading and changing folders through Graph) for an account kept in step through Graph, and for no other: only behind the switch for testing. The admin-consent list and the sign-in rule of `CLAUDE.md` don't name it yet (R3.2; the owners' decision). Immutable ids are asked for by the Graph code of mail only: calendar, contacts and sending still get Graph's ordinary ids, which is what a mailbox of 0.2.x keeps its events and contacts by.
@@ -52,6 +54,7 @@ done similar work in this code base.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-23 | minor | AND2: distinguish compact Mail from the remaining desktop views |
 | 2026-10-11 | major | First version |
 | 2026-10-12 | minor | Rough edges: what is and isn't proven of calendar changes reaching the server |
 | 2026-10-12 | major | Gap 9 rewritten after the calendar's second and third waves (meetings, invitations in mail, the Scheduling Assistant); rough edges updated |
