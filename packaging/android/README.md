@@ -50,3 +50,27 @@ Alternatively, copy `keystore.properties.example` to `packaging/android/keystore
 - **Credentials**: Remembered passwords are encrypted with a non-exportable AES-256-GCM key in the Android Keystore; plaintext credentials never touch files or logs.
 - **TLS**: Uses `rustls` with compiled-in Mozilla roots (`webpki-roots`), matching the desktop build. User-installed device CAs are not trusted. Unencrypted connections are permitted only to loopback (`127.0.0.1`, `::1`, `localhost`) or the Android emulator host alias (`10.0.2.2`) when testing against a local fake server.
 - **Permissions**: `INTERNET` only (`usesCleartextTraffic="false"`).
+
+## Testing on an x86_64 emulator (API 34+)
+
+Create an x86_64 AVD (API 34+) and launch it (with KVM where available, or software TCG fallback via `ANDROID_I_WANT_MY_TCG=yes -accel off -gpu swiftshader_indirect` on hosts without `/dev/kvm`):
+
+```sh
+avdmanager create avd --force -n mailcraft_api34 -k "system-images;android-34;google_apis;x86_64" --device pixel_6
+emulator -avd mailcraft_api34 -gpu swiftshader_indirect -no-audio -no-boot-anim
+```
+
+Once booted, run the smoke check:
+
+```sh
+chmod +x packaging/android/emulator-smoke.sh
+./packaging/android/emulator-smoke.sh
+```
+
+To test IMAP/SMTP against a local fake server running on the host without touching any real mailbox, forward the host ports onto the emulator's loopback interface so MailCraft's loopback-only unencrypted test rule applies unchanged:
+
+```sh
+adb reverse tcp:1143 tcp:1143
+adb reverse tcp:1025 tcp:1025
+```
+
