@@ -859,6 +859,40 @@ mod tests {
     }
 
     #[test]
+    fn android_back_consumes_one_layer_and_never_discards_an_edit() {
+        use crate::forms::kit::field_id;
+        use crate::mobile::Page;
+        let mut h = window(app(), (360.0, 800.0));
+        let ctx = h.ctx.clone();
+        let (first, _) = drawn(&mut h).into_iter().next().unwrap();
+        let a = h.state_mut();
+        a.execute("mail.select", json!({"id": first.id})).unwrap();
+        a.phone = Page::Reading;
+        a.run("mail.reply", json!({})).unwrap();
+        a.run("compose.set", json!({"subject":"Keep me"})).unwrap();
+        for purpose in ["email", "password"] {
+            ctx.memory_mut(|m| m.request_focus(field_id(("account", purpose))));
+            assert_eq!(a.mobile_keyboard(&ctx), purpose);
+            assert!(a.mobile_back(&ctx));
+            assert_eq!(a.mobile_keyboard(&ctx), "none");
+        }
+        assert!(a.mobile_back(&ctx));
+        assert_eq!(a.dialog.as_ref().map(crate::dialogs::Dialog::name), Some("discardDraft"));
+        assert!(a.mobile_back(&ctx));
+        assert!(a.dialog.is_none());
+        assert_eq!(a.session.compose.as_ref().unwrap().subject, "Keep me");
+        a.run("compose.saveDraft", json!({})).unwrap();
+        assert!(a.mobile_back(&ctx));
+        assert!(a.session.compose.is_none());
+        assert!(a.mobile_back(&ctx));
+        assert_eq!(a.phone, Page::List);
+        a.run("ui.showFolders", json!({})).unwrap();
+        assert!(a.mobile_back(&ctx));
+        assert_eq!(a.phone, Page::List);
+        assert!(!a.mobile_back(&ctx));
+    }
+
+    #[test]
     fn phone_and_wide_mail_layouts() {
         use crate::mobile::{Page, TARGET};
         for theme in ["light", "dark"] {

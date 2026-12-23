@@ -18,6 +18,50 @@ pub fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < 600.0
 }
 
+impl MailApp {
+    /// Only a keyboard hint crosses the host boundary, never the field's contents.
+    pub fn mobile_keyboard(&self, ctx: &egui::Context) -> &'static str {
+        use crate::forms::kit::field_id;
+        let Some(id) = ctx.memory(|m| m.focused()) else { return "none" };
+        if id == field_id(("account", "password")) || matches!(self.dialog, Some(crate::dialogs::Dialog::Password { .. })) {
+            "password"
+        } else if id == field_id(("account", "email")) || ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("recipient_focus"))) == Some(id) {
+            "email"
+        } else if crate::compose::editor::has_focus(ctx) {
+            "body"
+        } else if self.text_input == Some(id) {
+            "text"
+        } else {
+            "none"
+        }
+    }
+
+    /// True consumes Back. False lets the host save and move the task to the background.
+    pub fn mobile_back(&mut self, ctx: &egui::Context) -> bool {
+        if self.mobile_keyboard(ctx) != "none" {
+            ctx.memory_mut(|m| m.stop_text_input());
+        } else if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
+        } else if self.dialog.is_some() {
+            let _ = self.execute("ui.closeDialog", json!({}));
+        } else if self.ui.backstage {
+            let _ = self.execute("ui.backstage", json!({"value": false}));
+        } else if self.session.compose.is_some() {
+            if self.session.compose.as_ref().is_some_and(|c| c.dirty) {
+                self.dialog = crate::dialogs::Dialog::open("discardDraft", self, &json!({}));
+            } else {
+                let _ = self.run("compose.close", json!({}));
+            }
+        } else if self.phone != Page::List {
+            self.phone = Page::List;
+        } else {
+            return !self.close_requested();
+        }
+        ctx.request_repaint();
+        true
+    }
+}
+
 fn button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(TARGET, TARGET), if enabled { Sense::click() } else { Sense::hover() });

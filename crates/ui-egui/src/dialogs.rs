@@ -725,7 +725,7 @@ pub(crate) fn field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
         return ui.add(edit);
     }
     let resp = ui.add(edit.min_size(vec2(0.0, mobile::TARGET)).vertical_align(egui::Align::Center));
-    if resp.gained_focus() || resp.changed() {
+    if resp.has_focus() {
         resp.scroll_to_me(None);
     }
     resp
@@ -788,7 +788,9 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     ui,
                     egui::TextEdit::singleline(query).hint_text(tl!("Type what you want to do")).desired_width(f32::INFINITY).font(regular(14.0)),
                 );
-                resp.request_focus();
+                if !mobile::narrow(ctx) {
+                    resp.request_focus();
+                }
                 let mut hits: Vec<(u32, (String, String, String, String, bool))> =
                     all_commands(app).into_iter().filter_map(|c| score(query, &c.1, &c.2, &c.0).map(|s| (s + u32::from(!c.4) * 10, c))).collect();
                 hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.1.cmp(&b.1.1)));
@@ -951,7 +953,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Sign In"), 380.0, |ui| {
                 ui.label(crate::i18n::fmt(tl!("Password for {account}"), &[("account", &who)]));
                 let resp = field(ui, egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY));
-                if !resp.has_focus() {
+                if !mobile::narrow(ctx) && !resp.has_focus() {
                     resp.request_focus();
                 }
                 ui.label(

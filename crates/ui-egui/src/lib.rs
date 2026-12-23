@@ -662,6 +662,7 @@ pub struct MailApp {
     pub session: Session,
     pub ui: UiState,
     phone: mobile::Page,
+    text_input: Option<egui::Id>,
     pub services: Services,
     pub dialog: Option<dialogs::Dialog>,
     pub status_msg: Option<(String, f64)>,
@@ -794,6 +795,7 @@ impl MailApp {
             session,
             ui: UiState::default(),
             phone: mobile::Page::List,
+            text_input: None,
             services,
             dialog: None,
             status_msg: None,
@@ -2229,6 +2231,7 @@ impl MailApp {
         }
         dialogs::show(self, &ctx);
         reminders::show(self, &ctx);
+        self.text_input = if ctx.output(|o| o.ime.is_some()) { ctx.memory(|m| m.focused()) } else { None };
         let title = format!("{} - MailCraft", self.title_stem());
         if title != self.sent_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -2246,10 +2249,7 @@ impl MailApp {
             return false;
         }
         // An appointment window with unsaved changes asks about them first.
-        if windows::hold_quit(self) {
-            return false;
-        }
-        true
+        !windows::hold_quit(self)
     }
 
     /// The window is going away: write the changes the timer hadn't got to yet, and wait for

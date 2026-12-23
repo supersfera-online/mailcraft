@@ -40,7 +40,7 @@ fn field_at(ui: &mut Ui, label: &str, text: &str, hint: &str, focus: bool) -> (O
     if focus {
         resp.request_focus();
     }
-    if phone && (resp.gained_focus() || resp.changed()) {
+    if phone && resp.has_focus() {
         resp.scroll_to_me(None);
     }
     if resp.changed() {
@@ -112,6 +112,9 @@ fn recipient_field(app: &mut MailApp, ui: &mut Ui, key: &str, label: &str, text:
         });
     }
     let (changed, at, resp) = field_at(ui, label, text, hint, focus);
+    if resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("recipient_focus"), resp.id));
+    }
     let mut now = changed.clone().unwrap_or_else(|| text.to_string());
     if open {
         // On a phone the suggestions scroll with the fields, never over the keyboard.
@@ -233,7 +236,8 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
         actions(app, ui, &c);
     }
     // A message that just opened has the keyboard: To for a new one, the body for a reply.
-    let fresh = !c.dirty && ui.memory(|m| m.focused().is_none());
+    // A phone must not reopen the keyboard the moment Back dismissed it.
+    let fresh = !phone && !c.dirty && ui.memory(|m| m.focused().is_none());
     let focus_to = fresh && c.to.is_empty();
     if !phone {
         fields(app, ui, &c, focus_to);
