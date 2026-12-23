@@ -2298,13 +2298,16 @@ name = "mailcraft-android"
 version = "0.3.0"
 dependencies = [
  "android-activity",
+ "base64",
  "bevy_derive",
  "eframe",
  "egui",
  "jni",
  "mailcraft-engine",
  "mailcraft-model",
+ "mailcraft-net",
  "mailcraft-ui-egui",
+ "serde_json",
 ]
 
 [[package]]

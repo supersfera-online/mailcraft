@@ -9,6 +9,8 @@ use mailcraft_ui_egui::{MailApp, Services, tl};
 pub mod activity;
 #[cfg(target_os = "android")]
 mod ime;
+#[cfg(not(target_arch = "wasm32"))]
+mod network;
 
 /// Assemble the shared UI with the host's mailbox and platform services.
 pub fn create_app(ctx: &egui::Context) -> MailApp {
@@ -19,8 +21,11 @@ pub fn create_app(ctx: &egui::Context) -> MailApp {
 }
 
 /// Leave sign-in absent so account setup refuses OAuth before asking for a client ID.
-pub fn services(_ctx: &egui::Context) -> Services {
-    Services::default()
+pub fn services(ctx: &egui::Context) -> Services {
+    let mut services = Services::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    network::connect(ctx, &mut services);
+    services
 }
 
 #[cfg(test)]
@@ -30,6 +35,8 @@ mod tests {
         let app = super::create_app(&egui::Context::default());
         assert!(app.session.path.is_none());
         assert!(!app.autosave);
+        assert!(app.services.sync.is_some());
+        assert!(app.services.test_account.is_some());
         assert!(app.services.sign_in.is_none());
         assert!(app.services.graph.is_none());
         assert!(app.status_msg.is_some_and(|(message, _)| message.contains("Microsoft sign-in is unavailable")));
