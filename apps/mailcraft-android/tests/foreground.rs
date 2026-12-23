@@ -95,3 +95,18 @@ fn test_account_receive_and_send() {
     let sent = app.session.mailbox.folder_of_kind(id, FolderKind::Sent).unwrap();
     assert!(app.session.mailbox.messages.values().any(|m| m.folder == sent && m.subject.contains("Lunch")));
 }
+
+#[test]
+#[ignore = "interactive servers for the emulator; see packaging/android/README.md"]
+fn emulator_servers() {
+    let (imap, smtp) = servers();
+    println!("adb reverse tcp:1143 tcp:{}", imap.port);
+    println!("adb reverse tcp:1025 tcp:{}", smtp.port);
+    println!("Enter prints counts; q stops the servers.");
+    for line in std::io::stdin().lines() {
+        if !matches!(line, Ok(s) if s.is_empty()) {
+            break;
+        }
+        println!("IMAP connections: {}, SMTP deliveries: {}", imap.world().connections, smtp.world().delivered.len());
+    }
+}

@@ -1309,7 +1309,11 @@ impl MailApp {
             return Err(tl!("Finish signing in first (your browser is waiting)").to_string());
         }
         let Some(sign_in) = &self.services.sign_in else {
-            return Err(tl!("This build can't sign in to this kind of account. Use the desktop app.").to_string());
+            return Err(if cfg!(target_os = "android") {
+                tl!("Microsoft sign-in isn't available on Android yet. Use the desktop app.").to_string()
+            } else {
+                tl!("This build can't sign in to this kind of account. Use the desktop app.").to_string()
+            });
         };
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let waiting = if refresh.is_empty() { tl!("Sign in on the page that opened in your browser…") } else { tl!("Renewing the sign-in…") };

@@ -1509,7 +1509,11 @@ fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, serv
     let row = |ui: &mut Ui| {
         let mut choices = vec![(Security::Tls, "TLS"), (Security::StartTls, "STARTTLS")];
         // An account that came with an unencrypted server (one on this computer) shows it.
-        if server.security == Security::None {
+        // The emulator walkthrough uses adb reverse, so even the fake servers
+        // are literal loopback. Never expose this option for a LAN or a DNS name.
+        let emulator =
+            cfg!(all(target_os = "android", debug_assertions)) && server.host.trim().parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if server.security == Security::None || emulator {
             choices.push((Security::None, tl!("None")));
         }
         let gap = ui.spacing().item_spacing.x;
