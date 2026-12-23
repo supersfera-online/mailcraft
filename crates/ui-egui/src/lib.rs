@@ -2215,10 +2215,7 @@ impl MailApp {
             return false;
         }
         // An appointment window with unsaved changes asks about them first.
-        if windows::hold_quit(self) {
-            return false;
-        }
-        true
+        !windows::hold_quit(self)
     }
 
     /// The window is going away: write the changes the timer hadn't got to yet, and wait for

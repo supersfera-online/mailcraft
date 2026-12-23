@@ -8,3 +8,9 @@ plan/
 /.claude/
 /target-*/
 /craft-fonts/
+keystore.properties
+local.properties
+packaging/android/.gradle/
+packaging/android/build/
+packaging/android/app/build/
+packaging/android/app/src/main/jniLibs/
