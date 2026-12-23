@@ -18,9 +18,11 @@ mailcraft-net.workspace = true
 mailcraft-model.workspace = true
 mailcraft-ui-egui.workspace = true
 egui.workspace = true
+serde_json.workspace = true
+log.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { workspace = true, features = ["default_fonts", "android-native-activity", "wgpu"] }
+eframe = { workspace = true, features = ["default_fonts", "android-native-activity", "wgpu", "persistence"] }
 # Pin the export macro: its generated Android handoff is part of activity.rs.
 bevy_derive = "=0.20.1"
 android-activity = { version = "0.6.1", features = ["native-activity"] }
@@ -28,4 +30,4 @@ jni = "0.22.4"
 
 [dev-dependencies]
 base64.workspace = true
-serde_json.workspace = true
+tempfile = "3"

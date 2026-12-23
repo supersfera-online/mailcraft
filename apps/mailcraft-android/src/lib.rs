@@ -11,12 +11,16 @@ pub mod activity;
 mod ime;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
+#[cfg(target_os = "android")]
+#[path = "../../mailcraft/src/picture_cache.rs"]
+mod picture_cache;
+pub mod storage;
 
-/// Assemble the shared UI with the host's mailbox and platform services.
+/// An in-memory session for tests and for recovery when private storage failed.
 pub fn create_app(ctx: &egui::Context) -> MailApp {
     let mut app = MailApp::new(Session::new(Mailbox::with_local_account("", "")), services(ctx));
     app.autosave = false;
-    app.status(tl!("Microsoft sign-in is unavailable on Android. Changes are kept in memory only."));
+    app.status(tl!("Could not open private storage. Changes are kept in memory only."));
     app
 }
 
@@ -39,6 +43,6 @@ mod tests {
         assert!(app.services.test_account.is_some());
         assert!(app.services.sign_in.is_none());
         assert!(app.services.graph.is_none());
-        assert!(app.status_msg.is_some_and(|(message, _)| message.contains("Microsoft sign-in is unavailable")));
+        assert!(app.status_msg.is_some_and(|(message, _)| message.contains("memory only")));
     }
 }

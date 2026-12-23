@@ -23,7 +23,17 @@ fn activity<T>(call: impl FnOnce(&mut Env<'_>, &JClass<'_>) -> Result<T>) -> Res
     })
 }
 
-pub fn input(raw: &mut RawInput, ctx: &Context, app: &mut MailApp) {
+pub enum Action {
+    Continue,
+    Pause,
+    Leave,
+}
+
+pub fn leave() {
+    let _ = activity(|env, class| env.call_static_method(class, jni_str!("leaveTask"), jni_sig!("()V"), &[])?.v());
+}
+
+pub fn input(raw: &mut RawInput, ctx: &Context, app: &mut MailApp) -> Action {
     let purpose = match app.mobile_keyboard(ctx) {
         "text" => 1,
         "email" => 2,
@@ -78,26 +88,17 @@ pub fn input(raw: &mut RawInput, ctx: &Context, app: &mut MailApp) {
         }
     });
     if events.clone().any(|event| event == "P") {
-        if let Err(error) = app.save_on_exit() {
-            app.status(error);
-        }
-        return;
+        return Action::Pause;
     }
     if back || events.clone().any(|event| event == "B") {
-        if !app.mobile_back(ctx) {
-            if let Err(error) = app.save_on_exit() {
-                app.status(error);
-                return;
-            }
-            let _ = activity(|env, class| env.call_static_method(class, jni_str!("leaveTask"), jni_sig!("()V"), &[])?.v());
-        }
-        return;
+        return if app.mobile_back(ctx) { Action::Continue } else { Action::Leave };
     }
     if purpose != 0 {
         for event in events.take(128) {
             push(&mut raw.events, event);
         }
     }
+    Action::Continue
 }
 
 fn safe_area(header: &str, ppp: f32) -> Option<SafeAreaInsets> {

@@ -5,7 +5,7 @@ use std::sync::{Arc, atomic::Ordering, mpsc};
 use egui::Context;
 use mailcraft_ui_egui::Services;
 
-fn background<T: Send + 'static>(ctx: &Context, work: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+pub(crate) fn background<T: Send + 'static>(ctx: &Context, work: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
     let (tx, rx) = mpsc::channel();
     let wake = ctx.clone();
     // Dropping the sender also tells the window if the thread couldn't start.
