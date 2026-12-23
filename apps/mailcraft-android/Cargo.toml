@@ -32,6 +32,7 @@ type_complexity = "allow"
 mailcraft-time = { workspace = true }
 mailcraft-model = { workspace = true }
 mailcraft-engine = { workspace = true }
+mailcraft-net = { workspace = true }
 mailcraft-ui-egui = { workspace = true }
 egui = { workspace = true }
 serde_json = { workspace = true }

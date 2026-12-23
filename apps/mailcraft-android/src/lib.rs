@@ -7,6 +7,7 @@
 #[cfg(target_os = "android")]
 mod android;
 pub mod app;
+pub mod sync;
 
 /// Entry point called by `android-activity`'s `GameActivity` glue thread.
 #[cfg(target_os = "android")]

@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 
 use android_activity::AndroidApp;
-use mailcraft_ui_egui::{MailApp, Services};
+use mailcraft_ui_egui::MailApp;
 
 use crate::app::{build_app, diagnostics_report, initial_mailbox, insets_from_content_rect};
+use crate::sync;
 
 struct AndroidEframeApp {
     app: MailApp,
@@ -75,8 +76,8 @@ pub fn run(android_app: AndroidApp) {
     if let Err(e) = eframe::run_native(
         "MailCraft",
         options,
-        Box::new(move |_cc| {
-            let services = Services { diagnostics: Some(Box::new(diagnostics_report)), ..Default::default() };
+        Box::new(move |cc| {
+            let services = sync::services(cc.egui_ctx.clone(), None, None, None, Box::new(diagnostics_report));
             let app = build_app(initial_mailbox(), None, services);
             Ok(Box::new(AndroidEframeApp { app, android_app }))
         }),
