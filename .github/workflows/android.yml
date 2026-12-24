@@ -29,7 +29,13 @@ jobs:
           rustup toolchain install stable --profile minimal --target aarch64-linux-android,x86_64-linux-android
           rustup default stable
           cargo install cargo-ndk --locked --version 4.1.2
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.3.13750724'
+          # GitHub's Ubuntu image ships the SDK, but sdkmanager is not on PATH.
+          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            echo "sdkmanager not found at $sdkmanager" >&2
+            exit 1
+          fi
+          "$sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.3.13750724'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
       - name: Check Android host
         run: |
