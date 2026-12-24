@@ -57,6 +57,38 @@ pub enum ImeKind {
     Password,
 }
 
+/// Longest focused-field text published to the Android IME. GameTextInput's own buffer is
+/// bounded; a hostile or accidental giant field must not grow the host without limit.
+pub const IME_FIELD_TEXT_CAP: usize = 16_384;
+
+/// The focused text field as the Android host must show it to `GameTextInput`.
+///
+/// Gboard decides whether Backspace can delete from this surrounding text. An empty IME
+/// buffer makes the keyboard stop sending deletes even when the field still holds text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImeField {
+    /// Current field text, clipped to [`IME_FIELD_TEXT_CAP`].
+    pub text: String,
+    /// Caret, in characters from the start.
+    pub cursor: usize,
+    /// Selection anchor, in characters from the start. Equal to [`Self::cursor`] when nothing is selected.
+    pub anchor: usize,
+}
+
+impl ImeField {
+    /// Build a published field snapshot, clamping the text and both ends of the selection.
+    pub fn new(text: &str, cursor: usize, anchor: usize) -> Self {
+        let text: String = text.chars().take(IME_FIELD_TEXT_CAP).collect();
+        let max = text.chars().count();
+        Self { text, cursor: cursor.min(max), anchor: anchor.min(max) }
+    }
+
+    /// UTF-8 byte offset of a character index, clamped to the text.
+    pub fn byte_at(&self, char_index: usize) -> usize {
+        self.text.char_indices().nth(char_index).map_or(self.text.len(), |(i, _)| i)
+    }
+}
+
 /// Result of handling an Android Back button/gesture event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackAction {
@@ -67,9 +99,10 @@ pub enum BackAction {
     LeaveApp,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct FrameImeData {
     kind: ImeKind,
+    field: Option<ImeField>,
     keyboard_inset: f32,
     keyboard_grew: bool,
     visible_bottom: f32,
@@ -86,6 +119,7 @@ pub(crate) fn begin_frame_ime(ctx: &egui::Context, keyboard_inset: f32, prev_key
     let screen = ctx.content_rect();
     let data = FrameImeData {
         kind: ImeKind::None,
+        field: None,
         keyboard_inset: kb,
         keyboard_grew: kb > prev + 1.0,
         visible_bottom: (screen.max.y - kb).max(screen.min.y + 80.0),
@@ -108,15 +142,22 @@ pub(crate) fn keyboard_just_opened(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).is_some_and(|d| d.keyboard_grew)
 }
 
-/// Record the focused text field's [`ImeKind`] and ensure it scrolls into view above the soft
-/// keyboard whenever it gains focus or would be occluded by the keyboard.
-pub(crate) fn note_ime_focus(ui: &Ui, resp: &egui::Response, kind: ImeKind) {
+/// Record the focused text field's [`ImeKind`] and current text, and ensure it scrolls into
+/// view above the soft keyboard whenever it gains focus or would be occluded by the keyboard.
+pub(crate) fn note_ime_focus(ui: &Ui, resp: &egui::Response, kind: ImeKind, text: &str) {
+    note_ime_field(ui, resp, kind, text, None);
+}
+
+/// Like [`note_ime_focus`], with an explicit caret when the widget is not a [`egui::TextEdit`].
+pub(crate) fn note_ime_field(ui: &Ui, resp: &egui::Response, kind: ImeKind, text: &str, caret: Option<(usize, usize)>) {
     if !resp.has_focus() {
         return;
     }
     let ctx = ui.ctx();
+    let (cursor, anchor) = caret.unwrap_or_else(|| text_edit_selection(ctx, resp.id, text));
     let mut data = ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).unwrap_or_default();
     data.kind = kind;
+    data.field = Some(ImeField::new(text, cursor, anchor));
     let should_scroll = resp.gained_focus() || (data.keyboard_inset > 0.0 && (data.keyboard_grew || resp.rect.max.y > data.visible_bottom));
     ctx.data_mut(|d| d.insert_temp(ime_frame_key(), data));
     if should_scroll {
@@ -124,17 +165,27 @@ pub(crate) fn note_ime_focus(ui: &Ui, resp: &egui::Response, kind: ImeKind) {
     }
 }
 
-/// Finalize the active [`ImeKind`] for this frame after all widgets and dialogs have laid out.
-pub(crate) fn finish_frame_ime(ctx: &egui::Context) -> ImeKind {
-    let recorded = ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).map_or(ImeKind::None, |d| d.kind);
-    if recorded != ImeKind::None {
-        return recorded;
+/// Caret and anchor of a focused `TextEdit`, in characters. Falls back to the end of `text`.
+fn text_edit_selection(ctx: &egui::Context, id: egui::Id, text: &str) -> (usize, usize) {
+    let end = text.chars().count();
+    let Some(range) = egui::TextEdit::load_state(ctx, id).and_then(|state| state.cursor.char_range()) else {
+        return (end, end);
+    };
+    (range.primary.index.0.min(end), range.secondary.index.0.min(end))
+}
+
+/// Finalize the active [`ImeKind`] and focused field for this frame after layout.
+pub(crate) fn finish_frame_ime(ctx: &egui::Context) -> (ImeKind, Option<ImeField>) {
+    let recorded = ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).unwrap_or_default();
+    if recorded.kind != ImeKind::None {
+        return (recorded.kind, recorded.field);
     }
     if ctx.egui_wants_keyboard_input() {
         let password = ctx.output(|o| o.ime.is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password));
-        if password { ImeKind::Password } else { ImeKind::Normal }
+        let kind = if password { ImeKind::Password } else { ImeKind::Normal };
+        (kind, recorded.field)
     } else {
-        ImeKind::None
+        (ImeKind::None, None)
     }
 }
 
@@ -226,6 +277,7 @@ pub struct MobileState {
     pub drawer_open: bool,
     pub search_open: bool,
     pub(crate) ime_kind: ImeKind,
+    pub(crate) ime_field: Option<ImeField>,
     pub(crate) prev_keyboard_inset: f32,
     pub(crate) ime_dismiss_requested: bool,
     pub(crate) keyboard_dismissed: bool,
@@ -256,6 +308,7 @@ pub fn handle_back(app: &mut MailApp, ctx: &egui::Context) -> BackAction {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
         app.mobile.ime_kind = ImeKind::None;
+        app.mobile.ime_field = None;
         app.mobile.ime_dismiss_requested = true;
         app.mobile.keyboard_dismissed = true;
         return BackAction::Handled;
@@ -560,7 +613,7 @@ fn show_list_screen(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
                         .font(regular(14.0))
                         .desired_width(width);
                     let resp = ui.add(edit);
-                    note_ime_focus(ui, &resp, ImeKind::Normal);
+                    note_ime_focus(ui, &resp, ImeKind::Normal, &app.search_text);
                     if std::mem::take(&mut app.search_focus) {
                         resp.request_focus();
                     }
@@ -1508,6 +1561,9 @@ mod tests {
         a.execute("ui.dialog", json!({"name": "account"})).unwrap();
         let mut h = window(a, (360.0, 800.0));
         assert_eq!(h.state().ime_kind(), ImeKind::Email);
+        let email = h.state().ime_field().expect("account email field publishes IME text");
+        assert!(email.cursor <= email.text.chars().count());
+        assert!(email.anchor <= email.text.chars().count());
         // Verify keyboard inset shifts dialog above keyboard without hiding it.
         h.state_mut().keyboard_inset = 300.0;
         h.run_steps(3);
@@ -1520,6 +1576,7 @@ mod tests {
         a.execute("ui.dialog", json!({"name": "password", "account": acc})).unwrap();
         let h = window(a, (360.0, 800.0));
         assert_eq!(h.state().ime_kind(), ImeKind::Password);
+        assert!(h.state().ime_field().is_some(), "password field publishes IME text");
 
         // 3. Compose To reports Email and Compose Body accepts IME preedit + commit.
         let mut a = sample_app();
@@ -1527,6 +1584,7 @@ mod tests {
         a.run("mail.new", json!({})).unwrap();
         let mut h = window(a, (360.0, 800.0));
         assert_eq!(h.state().ime_kind(), ImeKind::Email);
+        assert!(h.state().ime_field().is_some(), "compose To publishes IME text");
         // Focus compose body and feed IME Preedit then Commit.
         let body = h.state().hit.rect("composeBody", 0).expect("compose body visible");
         click_at(&mut h, body.center());
@@ -1537,5 +1595,26 @@ mod tests {
         h.run_steps(3);
         let text = h.state().session.compose.as_ref().unwrap().body.plain();
         assert!(text.contains("Hello mobile!"), "IME commit did not reach body: {text:?}");
+        let body_field = h.state().ime_field().expect("compose body publishes IME text");
+        assert!(body_field.text.contains("Hello mobile!"), "published body text: {:?}", body_field.text);
+    }
+
+    #[test]
+    fn ime_field_clamps_text_cursor_and_utf8_selection() {
+        let field = ImeField::new("smtp.example.org", 99, 4);
+        assert_eq!(field.text, "smtp.example.org");
+        assert_eq!(field.cursor, 16);
+        assert_eq!(field.anchor, 4);
+        assert_eq!(field.byte_at(0), 0);
+        assert_eq!(field.byte_at(4), 4);
+        assert_eq!(field.byte_at(99), field.text.len());
+
+        let clipped: String = "é".repeat(IME_FIELD_TEXT_CAP + 8);
+        let wide = ImeField::new(&clipped, IME_FIELD_TEXT_CAP + 3, 1);
+        assert_eq!(wide.text.chars().count(), IME_FIELD_TEXT_CAP);
+        assert_eq!(wide.cursor, IME_FIELD_TEXT_CAP);
+        assert_eq!(wide.anchor, 1);
+        assert_eq!(wide.byte_at(1), "é".len());
+        assert_eq!(wide.byte_at(IME_FIELD_TEXT_CAP), wide.text.len());
     }
 }

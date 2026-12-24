@@ -767,7 +767,8 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
     }
     let caret = layout.caret(sel.head).translate(origin.to_vec2());
     if focused {
-        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal);
+        let text = body(app, which).map(|(b, _)| b.plain()).unwrap_or_default();
+        crate::mobile::note_ime_field(ui, &resp, crate::mobile::ImeKind::Normal, &text, Some((sel.head, sel.anchor)));
         if st.preedit.is_empty() {
             painter.line_segment([caret.center_top(), caret.center_bottom()], Stroke::new(1.5, t.text));
         } else {

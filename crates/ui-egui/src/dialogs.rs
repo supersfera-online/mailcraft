@@ -740,6 +740,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                 let resp = ui.add(
                     egui::TextEdit::singleline(query).hint_text(tl!("Type what you want to do")).desired_width(f32::INFINITY).font(regular(14.0)),
                 );
+                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, query);
                 if !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
@@ -812,6 +813,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     ui.label(egui::RichText::new(crate::i18n::fmt(tl!("In {place}"), &[("place", &place)])).color(t.text_dim));
                 }
                 let resp = ui.add(egui::TextEdit::singleline(name).hint_text(tl!("Folder name")).desired_width(f32::INFINITY));
+                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, name);
                 if !resp.has_focus() && error.is_empty() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
@@ -839,6 +841,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Go to Date"), 320.0, |ui| {
                 ui.label(tl!("Date (YYYY-MM-DD)"));
                 let resp = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, text);
                 if !resp.has_focus() && error.is_empty() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
@@ -862,6 +865,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Insert Link"), 420.0, |ui| {
                 ui.label(tl!("Address"));
                 let resp = ui.add(egui::TextEdit::singleline(url).hint_text("https://www.example.org").desired_width(f32::INFINITY));
+                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, url);
                 if !resp.has_focus() && error.is_empty() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
@@ -901,7 +905,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Sign In"), 380.0, |ui| {
                 ui.label(crate::i18n::fmt(tl!("Password for {account}"), &[("account", &who)]));
                 let resp = ui.add(egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY));
-                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Password);
+                crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Password, password);
                 if !resp.has_focus() && !app.mobile.keyboard_dismissed {
                     resp.request_focus();
                 }
@@ -951,7 +955,9 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, &ask.title, if ask.more.is_empty() { 420.0 } else { 480.0 }, |ui| {
                 ui.label(ask.text.as_str());
                 if let Some((_, note, hint)) = &mut ask.note {
-                    ui.add(egui::TextEdit::multiline(note).hint_text(hint.as_str()).desired_rows(2).desired_width(f32::INFINITY).char_limit(2_000));
+                    let resp = ui
+                        .add(egui::TextEdit::multiline(note).hint_text(hint.as_str()).desired_rows(2).desired_width(f32::INFINITY).char_limit(2_000));
+                    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, note);
                 }
                 ui.add_space(6.0);
                 // Cancel is the one Enter and Escape reach: going ahead takes a deliberate click.

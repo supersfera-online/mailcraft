@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use mailcraft_ui_egui::mobile::{ImeKind, SafeInsets};
 use mailcraft_ui_egui::{SecretStore, StoreTrouble};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Environment variable holding the abstract Unix socket name of `LocalBridgeServer`.
 pub const BRIDGE_SOCKET_ENV: &str = "MAILCRAFT_ANDROID_BRIDGE";
@@ -92,7 +92,7 @@ impl AbstractSocketBridge {
         if let Some(arr) = reply.get("states").and_then(Value::as_array) {
             for item in arr.iter().take(64) {
                 if let Some(text) = item.as_str() {
-                    let clipped: String = text.chars().take(4_096).collect();
+                    let clipped: String = text.chars().take(mailcraft_ui_egui::mobile::IME_FIELD_TEXT_CAP).collect();
                     states.push(clipped);
                 }
             }

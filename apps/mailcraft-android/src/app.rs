@@ -63,88 +63,46 @@ pub fn insets_from_content_rect(
     SafeInsets { top, bottom, left, right }.clamped()
 }
 
-/// Zero-width pad character kept in `GameTextInput` so Gboard backspace still has a character
-/// to delete when the focused field already held text (the IME buffer is otherwise empty and a
-/// Backspace never arrives).
+/// Leftover zero-width pad characters from the previous IME workaround. Stripped from snapshots
+/// so a stale pad cannot be typed into the focused field.
 pub const IME_PAD_CHAR: char = '\u{200b}';
-/// One pad character, for tests and callers that still speak in strings.
-pub const IME_PAD: &str = "\u{200b}";
-/// How many pad characters to keep. A long pad lets Gboard delete many times before the
-/// buffer has to be rewritten, which would otherwise drop the InputConnection.
-pub const IME_PAD_LEN: usize = 48;
-/// Restore the pad once fewer than this many pad characters remain.
-pub const IME_PAD_REFILL: usize = 8;
 
-/// The pad string written into `GameTextInput` when a field gains focus.
-pub fn ime_pad_text() -> String {
-    std::iter::repeat_n(IME_PAD_CHAR, IME_PAD_LEN).collect()
-}
+/// Longest IME snapshot kept, matching the published focused-field cap.
+pub const IME_SNAPSHOT_CAP: usize = mailcraft_ui_egui::mobile::IME_FIELD_TEXT_CAP;
 
-/// Drop leading and trailing IME pad characters so diffs see only what the owner typed.
-pub fn ime_logical_text(raw: &str) -> &str {
-    raw.trim_matches(IME_PAD_CHAR)
-}
+/// Upper bound on queued IME edits so a hostile or stuck keyboard cannot grow memory without limit.
+pub const IME_PENDING_BACKSPACE_CAP: usize = 256;
+/// Upper bound on queued committed IME text.
+pub const IME_PENDING_TEXT_CAP: usize = 4_096;
+/// Upper bound on IME snapshots waiting for the UI thread.
+pub const IME_SNAPSHOT_QUEUE_CAP: usize = 64;
 
-/// How many pad characters `raw` holds (leading or trailing).
-pub fn ime_pad_count(raw: &str) -> usize {
-    raw.chars().filter(|c| *c == IME_PAD_CHAR).count()
-}
-
-/// True when the IME buffer is only pad characters (or empty).
-pub fn ime_pad_only(raw: &str) -> bool {
-    ime_logical_text(raw).is_empty()
+/// Drop leftover pad characters and clip a snapshot to [`IME_SNAPSHOT_CAP`].
+pub fn ime_plain_text(raw: &str) -> String {
+    raw.chars().filter(|c| *c != IME_PAD_CHAR).take(IME_SNAPSHOT_CAP).collect()
 }
 
 /// Diff the previous and current `GameTextInput` text buffers into `(backspaces_to_emit, added_text)`.
 ///
 /// Works on Unicode scalar boundaries so autocorrect, CJK/accented IME commits, and single-key
-/// Gboard edits all translate into clean `egui::Event` streams. The IME pad is ignored.
+/// Gboard edits all translate into clean `egui::Event` streams.
 pub fn diff_ime_text(prev: &str, next: &str) -> (usize, String) {
-    let prev_chars: Vec<char> = ime_logical_text(prev).chars().collect();
-    let next_chars: Vec<char> = ime_logical_text(next).chars().collect();
+    let prev_chars: Vec<char> = prev.chars().collect();
+    let next_chars: Vec<char> = next.chars().collect();
     let common = prev_chars.iter().zip(next_chars.iter()).take_while(|(a, b)| a == b).count();
     let backspaces = prev_chars.len().saturating_sub(common);
     let added: String = next_chars.get(common..).unwrap_or(&[]).iter().collect();
     (backspaces, added)
 }
 
-/// How many field backspaces a pad-only IME edit represents. Zero when either side has typed text.
-pub fn ime_pad_backspaces(prev: &str, next: &str) -> usize {
-    if !ime_pad_only(prev) || !ime_pad_only(next) {
-        return 0;
-    }
-    let dropped = ime_pad_count(prev).saturating_sub(ime_pad_count(next));
-    if dropped == 0 && !prev.is_empty() && next.is_empty() {
-        1
-    } else {
-        dropped
-    }
-}
-
-/// True when Gboard deleted the pad itself: the buffer went from pad-only to empty.
-pub fn ime_pad_backspace(prev: &str, next: &str) -> bool {
-    ime_pad_backspaces(prev, next) > 0 && next.is_empty()
-}
-
-/// True when the pad is short enough that Gboard would soon have nothing left to delete.
-pub fn ime_pad_needs_refill(raw: &str) -> bool {
-    ime_pad_only(raw) && ime_pad_count(raw) < IME_PAD_REFILL
-}
-
-/// How many watcher ticks to wait for Gboard to accept a rewritten pad (~80 ms each).
-pub const IME_REFILL_WAIT_TICKS: u8 = 80;
-/// Upper bound on queued IME edits so a hostile or stuck keyboard cannot grow memory without limit.
-pub const IME_PENDING_BACKSPACE_CAP: usize = 256;
-/// Upper bound on queued committed IME text.
-pub const IME_PENDING_TEXT_CAP: usize = 4_096;
-
-/// IME pad / text-diff state for one focused field.
+/// IME text-diff state for one focused field. [`Self::last_text`] is the real field / IME text.
 #[derive(Clone, Debug, Default)]
 pub struct ImeSession {
     pub last_text: String,
-    pub refill_pending: bool,
-    pub refill_waits: u8,
-    pub focus_snapshot: String,
+    /// True from a focus change until the focused field's text has been written into GameTextInput.
+    pub awaiting_seed: bool,
+    /// IME text held when focus changed, ignored until GameTextInput shows the new field.
+    pub stale_text: String,
 }
 
 /// What one `GameTextInput` snapshot asks the host to do.
@@ -152,15 +110,19 @@ pub struct ImeSession {
 pub struct ImeStep {
     pub backspaces: usize,
     pub text: String,
-    pub restore_pad: bool,
 }
 
-/// Start a focused field: remember the buffer Gboard still holds and rewrite it with the pad.
-pub fn begin_ime_focus(session: &mut ImeSession, current: &str) {
-    session.focus_snapshot = current.to_owned();
-    session.last_text = ime_pad_text();
-    session.refill_pending = true;
-    session.refill_waits = 0;
+/// Mark a newly focused field: ignore snapshots until [`begin_ime_focus`] seeds the real text.
+pub fn await_ime_seed(session: &mut ImeSession, stale: &str) {
+    session.last_text.clear();
+    session.awaiting_seed = true;
+    session.stale_text = ime_plain_text(stale);
+}
+
+/// Seed a focused field from its real text, caret surroundings included. Not a pad.
+pub fn begin_ime_focus(session: &mut ImeSession, field_text: &str) {
+    session.last_text = ime_plain_text(field_text);
+    session.awaiting_seed = false;
 }
 
 /// Drop IME state when no text field is focused.
@@ -168,74 +130,23 @@ pub fn end_ime_focus(session: &mut ImeSession) {
     *session = ImeSession::default();
 }
 
-/// After the pad is rewritten, wait for Gboard to see it before treating later snapshots as edits.
-pub fn note_pad_restored(session: &mut ImeSession, previous: &str) {
-    begin_ime_focus(session, previous);
-}
-
-/// Diff one IME snapshot against the session. Safe to call from the watcher thread every few dozen
-/// milliseconds so a slow UI frame cannot lose a pad backspace that Gboard already applied.
+/// Diff one IME snapshot against the session. The UI thread applies the result as field edits.
 pub fn step_ime(session: &mut ImeSession, raw: &str) -> ImeStep {
-    let mut out = ImeStep::default();
-    if session.refill_pending {
-        if ime_pad_only(raw) {
-            let count = ime_pad_count(raw);
-            let prev = ime_pad_count(&session.last_text);
-            if count > 0 && prev > count {
-                // Gboard deleted pad characters while the rewrite was still landing.
-                out.backspaces = prev.saturating_sub(count);
-                session.last_text = raw.to_owned();
-                if count >= IME_PAD_REFILL {
-                    session.refill_pending = false;
-                    session.refill_waits = 0;
-                }
-                if ime_pad_needs_refill(raw) {
-                    out.restore_pad = true;
-                }
-                return out;
-            }
-            if !ime_pad_needs_refill(raw) {
-                session.refill_pending = false;
-                session.refill_waits = 0;
-                session.last_text = raw.to_owned();
-                return out;
-            }
-        }
-        session.refill_waits = session.refill_waits.saturating_add(1);
-        if (raw == session.focus_snapshot || ime_pad_only(raw)) && session.refill_waits < IME_REFILL_WAIT_TICKS {
-            // Wait until Gboard has the pad. Rewriting the buffer again drops the InputConnection
-            // and typed characters never reach the focused field.
-            return out;
-        }
-        session.refill_pending = false;
-        session.refill_waits = 0;
-        if ime_pad_only(raw) {
-            session.last_text = raw.to_owned();
-        }
+    if session.awaiting_seed {
+        return ImeStep::default();
     }
-    if raw == session.last_text {
-        if ime_pad_needs_refill(raw) {
-            out.restore_pad = true;
-        }
-        return out;
+    let next = ime_plain_text(raw);
+    if !session.stale_text.is_empty() && next == session.stale_text && next != session.last_text {
+        // Leftover text from the previous field: do not type it into the new one.
+        return ImeStep::default();
     }
-    let pad_bs = ime_pad_backspaces(&session.last_text, raw);
-    if pad_bs > 0 {
-        out.backspaces = pad_bs;
-        session.last_text = raw.to_owned();
-        if ime_pad_needs_refill(raw) {
-            out.restore_pad = true;
-        }
-        return out;
+    session.stale_text.clear();
+    if next == session.last_text {
+        return ImeStep::default();
     }
-    let (backspaces, added) = diff_ime_text(&session.last_text, raw);
-    session.last_text = raw.to_owned();
-    out.backspaces = backspaces;
-    out.text = added;
-    if ime_pad_needs_refill(raw) {
-        out.restore_pad = true;
-    }
-    out
+    let (backspaces, added) = diff_ime_text(&session.last_text, &next);
+    session.last_text = next;
+    ImeStep { backspaces, text: added }
 }
 
 /// Queue a step onto pending UI events, clamping so a stuck IME cannot grow without bound.
@@ -277,49 +188,50 @@ mod tests {
         assert_eq!(diff_ime_text("teh", "the"), (2, "he".into()));
         assert_eq!(diff_ime_text("caf", "café"), (0, "é".into()));
         assert_eq!(diff_ime_text("same", "same"), (0, String::new()));
-        assert_eq!(diff_ime_text(IME_PAD, &format!("{IME_PAD}a")), (0, "a".into()));
-        assert_eq!(diff_ime_text(&format!("{IME_PAD}ab"), IME_PAD), (2, String::new()));
-        assert_eq!(ime_logical_text(&format!("{IME_PAD}host")), "host");
-        assert_eq!(ime_logical_text(&format!("host{IME_PAD}")), "host");
-        assert!(ime_pad_backspace(IME_PAD, ""));
-        assert!(!ime_pad_backspace(IME_PAD, IME_PAD));
-        let pad = ime_pad_text();
-        assert_eq!(pad.chars().count(), IME_PAD_LEN);
-        let shorter: String = pad.chars().skip(1).collect();
-        assert_eq!(ime_pad_backspaces(&pad, &shorter), 1);
-        assert_eq!(ime_pad_backspaces(&pad, ""), IME_PAD_LEN);
-        assert_eq!(ime_pad_backspaces(&format!("{pad}ab"), &format!("{pad}a")), 0);
-        assert!(ime_pad_needs_refill(""));
-        assert!(ime_pad_needs_refill(IME_PAD));
-        assert!(!ime_pad_needs_refill(&pad));
-        assert!(!ime_pad_needs_refill(&format!("{pad}a")));
+        assert_eq!(diff_ime_text("smtp.example.org", "smtp.example.or"), (1, String::new()));
+        assert_eq!(ime_plain_text(&format!("smtp{IME_PAD_CHAR}.example.org")), "smtp.example.org");
+        let long: String = "a".repeat(IME_SNAPSHOT_CAP + 12);
+        assert_eq!(ime_plain_text(&long).chars().count(), IME_SNAPSHOT_CAP);
     }
 
     #[test]
-    fn ime_session_keeps_pad_backspaces_that_arrive_during_refill() {
-        let pad = ime_pad_text();
+    fn ime_session_seeds_existing_text_and_backspace_deletes_a_character() {
+        let mut session = ImeSession::default();
+        begin_ime_focus(&mut session, "smtp.example.org");
+        assert_eq!(session.last_text, "smtp.example.org");
+        assert!(!session.awaiting_seed);
+        let typed = step_ime(&mut session, "smtp.example.org!");
+        assert_eq!(typed, ImeStep { backspaces: 0, text: "!".into() });
+        let deleted = step_ime(&mut session, "smtp.example.org");
+        assert_eq!(deleted, ImeStep { backspaces: 1, text: String::new() });
+        let cleared = step_ime(&mut session, "smtp.example.or");
+        assert_eq!(cleared.backspaces, 1);
+        assert!(cleared.text.is_empty());
+        assert_eq!(session.last_text, "smtp.example.or");
+    }
+
+    #[test]
+    fn ime_session_ignores_previous_field_snapshot_until_seeded() {
         let mut session = ImeSession::default();
         begin_ime_focus(&mut session, "imap.example.org");
-        // Gboard still holds the previous field text: keep waiting, emit nothing.
-        let waiting = step_ime(&mut session, "imap.example.org");
-        assert_eq!(waiting, ImeStep::default());
-        assert!(session.refill_pending);
-        // The pad lands, then Gboard deletes one pad character before the UI thread runs.
-        let landed = step_ime(&mut session, &pad);
-        assert_eq!(landed, ImeStep::default());
-        assert!(!session.refill_pending);
-        let shorter: String = pad.chars().skip(1).collect();
-        let deleted = step_ime(&mut session, &shorter);
-        assert_eq!(deleted.backspaces, 1);
-        assert!(deleted.text.is_empty());
-        // A backspace that arrives while the rewrite is still pending must not be swallowed.
-        begin_ime_focus(&mut session, "");
-        let during = step_ime(&mut session, &shorter);
-        assert_eq!(during.backspaces, 1);
+        await_ime_seed(&mut session, "imap.example.org");
+        let leftover = step_ime(&mut session, "imap.example.org");
+        assert_eq!(leftover, ImeStep::default());
+        assert!(session.awaiting_seed);
+        begin_ime_focus(&mut session, "smtp.example.org");
+        let still_stale = step_ime(&mut session, "imap.example.org");
+        assert_eq!(still_stale, ImeStep::default());
+        assert_eq!(session.last_text, "smtp.example.org");
+        let typed = step_ime(&mut session, "smtp.example.orgx");
+        assert_eq!(typed, ImeStep { backspaces: 0, text: "x".into() });
+    }
+
+    #[test]
+    fn ime_queue_caps_pending_backspaces_and_text() {
         let mut pending_bs = 0;
         let mut pending_text = String::new();
-        queue_ime_step(&mut pending_bs, &mut pending_text, &during);
-        queue_ime_step(&mut pending_bs, &mut pending_text, &ImeStep { backspaces: 400, text: "x".repeat(5_000), restore_pad: false });
+        queue_ime_step(&mut pending_bs, &mut pending_text, &ImeStep { backspaces: 1, text: "a".into() });
+        queue_ime_step(&mut pending_bs, &mut pending_text, &ImeStep { backspaces: 400, text: "x".repeat(5_000) });
         assert_eq!(pending_bs, IME_PENDING_BACKSPACE_CAP);
         assert_eq!(pending_text.chars().count(), IME_PENDING_TEXT_CAP);
     }

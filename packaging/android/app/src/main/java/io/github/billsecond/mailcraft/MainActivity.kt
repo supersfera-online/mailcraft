@@ -82,10 +82,9 @@ class MainActivity : GameActivity() {
     }
 
     override fun stateChanged(state: State, dismissed: Boolean) {
-        // Capture every GameTextInput snapshot on the UI thread. A Gboard backspace can
-        // delete a pad character and close the InputConnection before the Rust watcher
-        // reads GameActivity_getTextInputState, which is not thread-safe and may already
-        // have been restored to the pad.
+        // Capture every GameTextInput snapshot on the UI thread. GameActivity_getTextInputState
+        // is not thread-safe, so the Rust watcher drains these texts instead of reading native
+        // IME state itself. Field text is never logged.
         imeBridge?.noteImeState(state.text ?: "")
         super.stateChanged(state, dismissed)
     }

@@ -1050,6 +1050,11 @@ impl MailApp {
         self.mobile.ime_kind
     }
 
+    /// Focused field text and caret for the Android IME. `None` when no text field published one.
+    pub fn ime_field(&self) -> Option<&mobile::ImeField> {
+        self.mobile.ime_field.as_ref()
+    }
+
     /// Returns `true` once when Back dismissed text focus and the host should hide the soft keyboard.
     pub fn take_ime_dismiss_request(&mut self) -> bool {
         std::mem::take(&mut self.mobile.ime_dismiss_requested)
@@ -2276,7 +2281,9 @@ impl MailApp {
         }
         dialogs::show(self, &ctx);
         reminders::show(self, &ctx);
-        self.mobile.ime_kind = mobile::finish_frame_ime(&ctx);
+        let (ime_kind, ime_field) = mobile::finish_frame_ime(&ctx);
+        self.mobile.ime_kind = ime_kind;
+        self.mobile.ime_field = ime_field;
         if self.mobile.ime_kind != mobile::ImeKind::None {
             self.mobile.keyboard_dismissed = false;
         }

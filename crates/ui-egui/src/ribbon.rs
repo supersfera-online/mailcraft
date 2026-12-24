@@ -1071,7 +1071,8 @@ pub(crate) fn color_menu(ui: &mut Ui, app: &mut MailApp) {
     ui.horizontal(|ui| {
         let key = egui::Id::new("mailcraft-custom-color");
         let mut typed: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| now.clone().flatten().unwrap_or_default());
-        ui.add(egui::TextEdit::singleline(&mut typed).hint_text("#rrggbb").desired_width(90.0).char_limit(7));
+        let resp = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("#rrggbb").desired_width(90.0).char_limit(7));
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &typed);
         let valid = mailcraft_model::rich::safe_color(&typed);
         if ui.add_enabled(enabled && valid.is_some(), egui::Button::new(tl!("Apply"))).clicked()
             && let Some(hex) = valid

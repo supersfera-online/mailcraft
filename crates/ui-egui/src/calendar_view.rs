@@ -469,6 +469,7 @@ fn slot_entry(app: &mut MailApp, ui: &mut Ui, rect: Rect, slot: &mut Slot, mark:
     let edit =
         egui::TextEdit::singleline(text).id(entry).frame(egui::Frame::NONE).desired_width(inner.width()).font(semibold(11.5)).char_limit(MAX_TITLE);
     let resp = child.add(edit);
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, text);
     if resp.lost_focus() {
         let title = text.trim().to_string();
         slot.text = None;

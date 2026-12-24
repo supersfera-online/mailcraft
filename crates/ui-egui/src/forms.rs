@@ -373,6 +373,7 @@ pub(crate) mod kit {
         /// A one-line text field `width` points wide (infinity: the rest of the row).
         pub fn text(&mut self, ui: &mut Ui, key: impl Hash + Debug, value: &mut String, width: f32, hint: &str) -> Response {
             let resp = ui.add(egui::TextEdit::singleline(value).id(field_id(key)).desired_width(width.max(16.0)).hint_text(hint.to_owned()));
+            crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, value);
             self.field(&resp);
             resp
         }
@@ -387,6 +388,7 @@ pub(crate) mod kit {
                     .char_limit(10)
                     .hint_text(egui::RichText::new(tl!("YYYY-MM-DD")).size(10.5)),
             );
+            crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, text);
             self.field(&resp);
             if !date_ok(text, required) {
                 mark_wrong(ui, &resp, &self.t);
@@ -421,6 +423,7 @@ pub(crate) mod kit {
                 0,
                 self.twelve,
             )));
+            crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, text);
             self.field(&resp);
             if resp.lost_focus()
                 && let Some((h, m)) = parse_clock(text)
@@ -541,10 +544,13 @@ pub(crate) mod kit {
         let room = rows as f32 * 36.0 + 12.0;
         let edit = egui::TextEdit::multiline(value).id(field_id(key)).desired_rows(rows).desired_width(f32::INFINITY);
         // Its own room, also when the field is below what the form shows without scrolling.
-        ui.allocate_ui(vec2(ui.available_width().max(0.0), room), |ui| {
-            egui::ScrollArea::vertical().id_salt(("form_lines", key)).max_height(room).show(ui, |ui| ui.add(edit)).inner
-        })
-        .inner
+        let resp = ui
+            .allocate_ui(vec2(ui.available_width().max(0.0), room), |ui| {
+                egui::ScrollArea::vertical().id_salt(("form_lines", key)).max_height(room).show(ui, |ui| ui.add(edit)).inner
+            })
+            .inner;
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, value);
+        resp
     }
 
     /// A multi-line text field of at least `rows` lines for the last of a form's fields: where
@@ -561,10 +567,13 @@ pub(crate) mod kit {
         let lines = (((left - 12.0) / line).floor() as usize).clamp(rows, 400);
         let edit =
             egui::TextEdit::multiline(value).id(field_id(key)).desired_rows(lines).desired_width(f32::INFINITY).min_size(vec2(0.0, left - 8.0));
-        ui.allocate_ui(vec2(ui.available_width().max(0.0), left), |ui| {
-            egui::ScrollArea::vertical().id_salt(("form_lines", key)).max_height(left).show(ui, |ui| ui.add(edit)).inner
-        })
-        .inner
+        let resp = ui
+            .allocate_ui(vec2(ui.available_width().max(0.0), left), |ui| {
+                egui::ScrollArea::vertical().id_salt(("form_lines", key)).max_height(left).show(ui, |ui| ui.add(edit)).inner
+            })
+            .inner;
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, value);
+        resp
     }
 
     /// A chip that is on or off, with its colour. `true` when it was clicked.
@@ -1509,6 +1518,7 @@ mod event {
             edit = edit.layouter(&mut as_names);
         }
         let resp = ui.add(edit);
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Email, text);
         pass.field(&resp);
         let typed = (st.key == key && st.typed) || resp.changed();
         let at = resp.rect;
@@ -5402,6 +5412,7 @@ mod categories {
                         };
                         let width = (ui.available_width() - 44.0).max(40.0);
                         let resp = ui.add(egui::TextEdit::singleline(&mut text).id(field_id(("category", i))).desired_width(width));
+                        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &text);
                         if resp.changed() {
                             self.editing = Some((c.name.clone(), text));
                         }
@@ -5432,6 +5443,7 @@ mod categories {
                             .desired_width(width)
                             .hint_text(tl!("New category")),
                     );
+                    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &self.new_name);
                     if std::mem::take(&mut self.focus) {
                         resp.request_focus();
                     }

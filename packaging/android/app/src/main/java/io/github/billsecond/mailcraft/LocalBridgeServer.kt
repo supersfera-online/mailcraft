@@ -184,7 +184,7 @@ class LocalBridgeServer(
 
     companion object {
         private const val MAX_REQUEST_CHARS = 64 * 1024
-        private const val MAX_IME_CHARS = 4_096
+        private const val MAX_IME_CHARS = 16_384
         private const val MAX_IME_STATES = 64
 
         private fun randomHex(bytes: Int): String {

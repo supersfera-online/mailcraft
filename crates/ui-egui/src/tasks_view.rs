@@ -344,6 +344,7 @@ fn quick_add(app: &mut MailApp, ui: &mut Ui) {
         .vertical_align(egui::Align::Center);
     // In a child of its own, so the field doesn't move what is laid out after this row.
     let resp = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect)).add(edit);
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &text);
     // Enter and Escape both take the keyboard away from the field: Enter adds, Escape gives up.
     let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
     if resp.lost_focus() && enter {

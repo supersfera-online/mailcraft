@@ -77,6 +77,7 @@ fn list(app: &mut MailApp, ui: &mut Ui, t: &Tokens, names: &[String], open: Opti
     let mut renaming: Option<String> = ui.data(|d| d.get_temp(renaming_id));
     if let (Some(text), Some(from)) = (renaming.as_mut(), open) {
         let r = ui.add(egui::TextEdit::singleline(text).desired_width(172.0).char_limit(100));
+        crate::mobile::note_ime_focus(ui, &r, crate::mobile::ImeKind::Normal, text);
         r.request_focus();
         if r.lost_focus() {
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
@@ -241,7 +242,9 @@ fn details_form(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
                 ui.label(tl!(label));
                 if let Some(text) = form.fields.get_mut(i) {
                     let field = if i == 7 { egui::TextEdit::multiline(text).desired_rows(2) } else { egui::TextEdit::singleline(text) };
-                    changed |= ui.add(field.desired_width(320.0).char_limit(mailcraft_model::signature::MAX_DETAIL)).changed();
+                    let resp = ui.add(field.desired_width(320.0).char_limit(mailcraft_model::signature::MAX_DETAIL));
+                    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, text);
+                    changed |= resp.changed();
                 }
                 ui.end_row();
             }
@@ -367,7 +370,9 @@ fn picture(app: &mut MailApp, ui: &mut Ui) {
             let _ = app.run("signature.picture.set", json!({"id": id, "width": width}));
         }
         ui.label(tl!("Description"));
-        if ui.add(egui::TextEdit::singleline(&mut alt).desired_width(200.0).char_limit(200)).changed() {
+        let alt_resp = ui.add(egui::TextEdit::singleline(&mut alt).desired_width(200.0).char_limit(200));
+        crate::mobile::note_ime_focus(ui, &alt_resp, crate::mobile::ImeKind::Normal, &alt);
+        if alt_resp.changed() {
             let _ = app.execute("signature.picture.set", json!({"id": id, "alt": alt}));
         }
         if ui.button(tl!("Remove Picture")).clicked() {

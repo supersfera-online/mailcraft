@@ -105,6 +105,7 @@ fn search_box(app: &mut MailApp, ui: &mut Ui, rect: Rect) {
         .vertical_align(egui::Align::Center)
         .desired_width(edit_rect.width());
     let resp = ui.put(edit_rect, edit);
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &app.search_text);
     if std::mem::take(&mut app.search_focus) {
         resp.request_focus();
     }

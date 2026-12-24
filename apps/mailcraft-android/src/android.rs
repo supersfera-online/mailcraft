@@ -8,11 +8,11 @@ use std::time::Duration;
 use android_activity::AndroidApp;
 use android_activity::input::{TextInputState, TextSpan};
 use mailcraft_ui_egui::MailApp;
-use mailcraft_ui_egui::mobile::{ImeKind, SafeInsets};
+use mailcraft_ui_egui::mobile::{ImeField, ImeKind, SafeInsets};
 
 use crate::app::{
-    ImeSession, begin_ime_focus, build_app, diagnostics_report, end_ime_focus, ime_pad_text, initial_mailbox, insets_from_content_rect,
-    note_pad_restored, queue_ime_step, step_ime,
+    IME_SNAPSHOT_QUEUE_CAP, ImeSession, await_ime_seed, begin_ime_focus, build_app, diagnostics_report, end_ime_focus, ime_plain_text,
+    initial_mailbox, insets_from_content_rect, queue_ime_step, step_ime,
 };
 use crate::paths::{AndroidPaths, DATA_DIR_ENV, background_saver};
 use crate::secrets::{AbstractSocketBridge, store_from_env};
@@ -27,15 +27,20 @@ struct SharedHostMetrics {
     pixels_per_point: f32,
 }
 
-/// IME edits captured by the watcher thread so a slow software-rendered frame cannot lose a
-/// Gboard backspace that already deleted a pad character and closed the InputConnection.
+/// IME snapshots captured by the watcher thread so a slow software-rendered frame cannot lose a
+/// Gboard edit. Diffs are applied on the UI thread.
 #[derive(Default)]
 struct SharedIme {
     focused: bool,
+    awaiting_seed: bool,
     session: ImeSession,
     pending_backspaces: usize,
     pending_text: String,
-    /// Bumped when the focused field changes so the watcher can drop stale IME snapshots.
+    /// Snapshots tagged with the [`Self::focus_gen`] they were captured under.
+    snapshots: Vec<(u64, String)>,
+    /// Last field text written into GameTextInput. Rewriting the same text drops the InputConnection.
+    last_synced_text: String,
+    /// Bumped when the focused field changes so stale IME snapshots are dropped.
     focus_gen: u64,
 }
 
@@ -82,10 +87,6 @@ impl AndroidEframeApp {
         }
     }
 
-    fn ime_pad_state() -> TextInputState {
-        pad_state()
-    }
-
     fn emit_backspaces(raw: &mut egui::RawInput, count: usize) {
         for _ in 0..count {
             raw.events.push(egui::Event::Key {
@@ -105,25 +106,46 @@ impl AndroidEframeApp {
         }
     }
 
+    fn begin_ime_focus_change(&mut self, focused: Option<egui::Id>) {
+        self.last_focused = focused;
+        if let Ok(mut ime) = self.ime.lock() {
+            ime.pending_backspaces = 0;
+            ime.pending_text.clear();
+            ime.snapshots.clear();
+            ime.focus_gen = ime.focus_gen.wrapping_add(1);
+            if focused.is_some() {
+                let stale = ime.last_synced_text.clone();
+                await_ime_seed(&mut ime.session, &stale);
+                ime.focused = true;
+                ime.awaiting_seed = true;
+            } else {
+                ime.focused = false;
+                ime.awaiting_seed = false;
+                ime.last_synced_text.clear();
+                end_ime_focus(&mut ime.session);
+                self.android_app.set_text_input_state(TextInputState::default());
+            }
+        }
+    }
+
     fn sync_ime_focus(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         if focused != self.last_focused {
-            self.last_focused = focused;
-            if let Ok(mut ime) = self.ime.lock() {
-                ime.pending_backspaces = 0;
-                ime.pending_text.clear();
-                ime.focus_gen = ime.focus_gen.wrapping_add(1);
-                if focused.is_some() {
-                    let current = self.android_app.text_input_state().text;
-                    begin_ime_focus(&mut ime.session, &current);
-                    ime.focused = true;
-                    self.android_app.set_text_input_state(Self::ime_pad_state());
-                } else {
-                    ime.focused = false;
-                    end_ime_focus(&mut ime.session);
-                    self.android_app.set_text_input_state(TextInputState::default());
-                }
-            }
+            self.begin_ime_focus_change(focused);
+        }
+    }
+
+    fn apply_ime_snapshots(&mut self, snapshots: Vec<String>) {
+        let Ok(mut ime) = self.ime.lock() else {
+            return;
+        };
+        if !ime.focused || ime.awaiting_seed {
+            return;
+        }
+        for raw in snapshots {
+            let step = step_ime(&mut ime.session, &raw);
+            let SharedIme { pending_backspaces, pending_text, .. } = &mut *ime;
+            queue_ime_step(pending_backspaces, pending_text, &step);
         }
     }
 
@@ -131,6 +153,19 @@ impl AndroidEframeApp {
         if self.last_focused.is_none() {
             return;
         }
+        let mut snapshots = Vec::new();
+        if let Ok(mut ime) = self.ime.lock() {
+            if ime.focused && !ime.awaiting_seed {
+                let focus_gen = ime.focus_gen;
+                snapshots = ime.snapshots.drain(..).filter(|(g, _)| *g == focus_gen).map(|(_, text)| text).collect();
+            } else {
+                ime.snapshots.clear();
+            }
+        }
+        if snapshots.is_empty() && self.bridge.is_none() {
+            snapshots.push(self.android_app.text_input_state().text);
+        }
+        self.apply_ime_snapshots(snapshots);
         let (backspaces, text) = if let Ok(mut ime) = self.ime.lock() {
             let backspaces = ime.pending_backspaces;
             let text = std::mem::take(&mut ime.pending_text);
@@ -142,6 +177,48 @@ impl AndroidEframeApp {
         Self::emit_backspaces(raw, backspaces);
         if !text.is_empty() {
             raw.events.push(egui::Event::Text(text));
+        }
+    }
+
+    fn seed_or_sync_ime_field(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        if focused != self.last_focused {
+            self.begin_ime_focus_change(focused);
+        }
+        let Some(field) = self.app.ime_field().cloned() else {
+            return;
+        };
+        if self.last_focused.is_none() {
+            return;
+        }
+        let Ok(mut ime) = self.ime.lock() else {
+            return;
+        };
+        if ime.awaiting_seed {
+            begin_ime_focus(&mut ime.session, &field.text);
+            ime.awaiting_seed = false;
+            ime.focused = true;
+            drop(ime);
+            self.write_ime_field(&field);
+            return;
+        }
+        if field.text == ime.last_synced_text {
+            return;
+        }
+        if field.text == ime.session.last_text {
+            // GameTextInput already holds this text after the IME edit; rewriting would drop composing.
+            ime.last_synced_text = field.text;
+            return;
+        }
+        ime.session.last_text = ime_plain_text(&field.text);
+        drop(ime);
+        self.write_ime_field(&field);
+    }
+
+    fn write_ime_field(&mut self, field: &ImeField) {
+        self.android_app.set_text_input_state(field_input_state(field));
+        if let Ok(mut ime) = self.ime.lock() {
+            ime.last_synced_text = field.text.clone();
         }
     }
 
@@ -199,6 +276,7 @@ impl eframe::App for AndroidEframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
         self.sync_ime_kind();
+        self.seed_or_sync_ime_field(ui.ctx());
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
@@ -211,23 +289,19 @@ impl eframe::App for AndroidEframeApp {
     }
 }
 
-fn pad_state() -> TextInputState {
-    let text = ime_pad_text();
-    let end = text.len();
-    TextInputState { text, selection: TextSpan { start: end, end }, compose_region: None }
+fn field_input_state(field: &ImeField) -> TextInputState {
+    TextInputState {
+        text: field.text.clone(),
+        selection: TextSpan { start: field.byte_at(field.anchor), end: field.byte_at(field.cursor) },
+        compose_region: None,
+    }
 }
 
-/// Apply IME snapshots: queue field edits and rewrite the pad when Gboard has nearly
-/// deleted it. Prefer snapshots captured on the Android UI thread (`stateChanged`); fall
-/// back to `GameActivity_getTextInputState` when the bridge has nothing new.
-fn capture_ime_snapshot(
-    android_app: &AndroidApp,
-    ime: &Mutex<SharedIme>,
-    bridge: Option<&AbstractSocketBridge>,
-    last_seq: &mut u64,
-    last_focus_gen: &mut u64,
-) -> bool {
-    let (focus_gen, focused) = ime.lock().ok().map(|g| (g.focus_gen, g.focused)).unwrap_or((*last_focus_gen, false));
+/// Capture GameTextInput snapshots for the UI thread. Prefer texts recorded on the Android UI
+/// thread (`stateChanged`); the watcher never applies diffs and never logs field text.
+fn capture_ime_snapshot(ime: &Mutex<SharedIme>, bridge: Option<&AbstractSocketBridge>, last_seq: &mut u64, last_focus_gen: &mut u64) -> bool {
+    let (focus_gen, focused, awaiting_seed) =
+        ime.lock().ok().map(|g| (g.focus_gen, g.focused, g.awaiting_seed)).unwrap_or((*last_focus_gen, false, true));
     if focus_gen != *last_focus_gen {
         *last_focus_gen = focus_gen;
         if let Some(b) = bridge
@@ -235,57 +309,45 @@ fn capture_ime_snapshot(
         {
             *last_seq = seq;
         }
+        if let Ok(mut guard) = ime.lock() {
+            guard.snapshots.clear();
+        }
     }
     if !focused {
         return false;
     }
     let mut snapshots: Vec<String> = Vec::new();
-    let mut drained = false;
     if let Some(b) = bridge
         && let Some((seq, states)) = b.drain_ime_states(*last_seq)
     {
         *last_seq = seq;
         snapshots = states;
-        drained = true;
-    }
-    if !drained {
-        snapshots.push(android_app.text_input_state().text);
     }
     if snapshots.is_empty() {
+        return false;
+    }
+    if awaiting_seed {
+        // Drop leftover text from the previous field until the new one is seeded.
         return false;
     }
     let Ok(mut guard) = ime.lock() else {
         return false;
     };
-    if !guard.focused {
+    if !guard.focused || guard.awaiting_seed || guard.focus_gen != focus_gen {
         return false;
     }
-    let mut changed = false;
-    let mut restore_pad = false;
     for raw in snapshots {
-        let step = step_ime(&mut guard.session, &raw);
-        changed |= step.backspaces > 0 || !step.text.is_empty();
-        restore_pad |= step.restore_pad;
-        {
-            let SharedIme { pending_backspaces, pending_text, session, .. } = &mut *guard;
-            queue_ime_step(pending_backspaces, pending_text, &step);
-            if step.restore_pad {
-                note_pad_restored(session, &raw);
-            }
+        if guard.snapshots.len() >= IME_SNAPSHOT_QUEUE_CAP {
+            guard.snapshots.remove(0);
         }
+        guard.snapshots.push((focus_gen, ime_plain_text(&raw)));
     }
-    if restore_pad {
-        drop(guard);
-        android_app.set_text_input_state(pad_state());
-        changed = true;
-    }
-    changed
+    true
 }
 
 /// Background watcher that checks `GameTextInput` state and Kotlin `WindowInsetsCompat` off the
 /// render thread and requests an egui repaint ONLY when something actually changes.
 fn spawn_host_watcher(
-    android_app: AndroidApp,
     bridge: Option<AbstractSocketBridge>,
     metrics: Arc<Mutex<SharedHostMetrics>>,
     ime: Arc<Mutex<SharedIme>>,
@@ -299,7 +361,7 @@ fn spawn_host_watcher(
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(10));
             tick = tick.wrapping_add(1);
-            let mut changed = capture_ime_snapshot(&android_app, &ime, bridge.as_ref(), &mut last_seq, &mut last_focus_gen);
+            let mut changed = capture_ime_snapshot(&ime, bridge.as_ref(), &mut last_seq, &mut last_focus_gen);
 
             // Query Kotlin WindowInsetsCompat roughly every 320 ms (32 ticks).
             if tick.is_multiple_of(32)
@@ -382,7 +444,7 @@ pub fn run(android_app: AndroidApp) {
             let metrics = Arc::new(Mutex::new(SharedHostMetrics::default()));
             let ime = Arc::new(Mutex::new(SharedIme::default()));
             let watcher_stop = Arc::new(AtomicBool::new(false));
-            spawn_host_watcher(android_app.clone(), bridge.clone(), metrics.clone(), ime.clone(), cc.egui_ctx.clone(), watcher_stop.clone());
+            spawn_host_watcher(bridge.clone(), metrics.clone(), ime.clone(), cc.egui_ctx.clone(), watcher_stop.clone());
             Ok(Box::new(AndroidEframeApp {
                 app,
                 android_app,

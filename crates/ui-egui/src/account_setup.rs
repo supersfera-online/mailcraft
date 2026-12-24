@@ -1397,7 +1397,7 @@ impl AccountSetup {
             .char_limit(SECRET)
             .hint_text(hint.to_owned());
         let resp = ui.add(edit);
-        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Password);
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Password, &self.password.0);
         pass.field(&resp);
     }
 
@@ -1487,7 +1487,7 @@ fn field(ui: &mut Ui, pass: &mut Pass, key: &'static str, label: &str, value: &m
         .hint_text(hint.to_owned());
     let resp = ui.add(edit);
     let kind = if matches!(key, "email" | "username") { crate::mobile::ImeKind::Email } else { crate::mobile::ImeKind::Normal };
-    crate::mobile::note_ime_focus(ui, &resp, kind);
+    crate::mobile::note_ime_focus(ui, &resp, kind, value);
     pass.field(&resp);
     resp
 }
@@ -1522,6 +1522,7 @@ fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, serv
             .char_limit(HOST)
             .hint_text(host_hint.to_owned());
         let resp = ui.add(host).on_hover_text(tl!("The server's name"));
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &server.host);
         pass.field(&resp);
     };
     let paint_port = |ui: &mut Ui, pass: &mut Pass, server: &mut ServerFields| {
@@ -1533,6 +1534,7 @@ fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, serv
             .char_limit(5)
             .hint_text(usual.to_string());
         let resp = ui.add(port).on_hover_text(tl!("The port; leave it empty for the usual one"));
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &server.port);
         pass.field(&resp);
         // A port is a number of at most five digits.
         if server.port.chars().any(|c| !c.is_ascii_digit()) || server.port.chars().count() > 5 {

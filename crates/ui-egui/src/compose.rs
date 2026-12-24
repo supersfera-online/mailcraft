@@ -34,7 +34,7 @@ fn field_at(ui: &mut Ui, label: &str, text: &str, hint: &str, focus: bool) -> (O
         .vertical_align(egui::Align::Center)
         .desired_width(edit_rect.width());
     let resp = ui.put(edit_rect, edit);
-    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal);
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Normal, &buf);
     if focus {
         resp.request_focus();
     }
@@ -107,8 +107,8 @@ fn recipient_field(app: &mut MailApp, ui: &mut Ui, key: &str, label: &str, text:
         });
     }
     let (changed, at, resp) = field_at(ui, label, text, hint, focus);
-    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Email);
     let mut now = changed.clone().unwrap_or_else(|| text.to_string());
+    crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Email, &now);
     if open {
         let shown = egui::Area::new(store.with(key)).order(egui::Order::Foreground).fixed_pos(pos2(at.min.x, at.max.y + 2.0)).show(ui.ctx(), |ui| {
             egui::Frame::NONE.fill(t.menu).stroke(Stroke::new(1.0, t.border_strong)).corner_radius(6.0).inner_margin(egui::Margin::same(4)).show(
