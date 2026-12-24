@@ -37,6 +37,8 @@ impl MailApp {
     }
 
     /// True consumes Back. False lets the host save and move the task to the background.
+    /// The Android host hides a keyboard that is still on screen before calling this,
+    /// because the keyboard can outlive egui focus.
     pub fn mobile_back(&mut self, ctx: &egui::Context) -> bool {
         if self.mobile_keyboard(ctx) != "none" {
             ctx.memory_mut(|m| m.stop_text_input());

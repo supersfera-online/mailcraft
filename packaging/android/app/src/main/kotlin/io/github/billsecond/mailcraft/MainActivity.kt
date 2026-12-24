@@ -34,6 +34,13 @@ class MainActivity : NativeActivity() {
                 if (current === activity && activity.resumed) activity.moveTaskToBack(true)
             }
         }
+
+        @JvmStatic fun hideKeyboard() {
+            val activity = current ?: return
+            activity.runOnUiThread {
+                if (current === activity && activity.resumed) activity.editor.hide()
+            }
+        }
     }
 
     private data class Target(val purpose: Int = 0, val id: Long = 0)
@@ -55,6 +62,7 @@ class MainActivity : NativeActivity() {
     private val target get() = pending.target
     @Volatile private var resumed = false
     @Volatile private var insets = "0,0,0,0"
+    @Volatile private var imeVisible = false
 
     override fun onCreate(state: Bundle?) {
         // Decide before NativeActivity starts the Rust thread. Emulator SwiftShader
@@ -74,6 +82,7 @@ class MainActivity : NativeActivity() {
                     WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
                 val safe = all.getInsets(types)
                 insets = "${safe.left},${safe.top},${safe.right},${safe.bottom}"
+                imeVisible = all.isVisible(WindowInsets.Type.ime())
                 view.onApplyWindowInsets(all)
             }
             decor.requestApplyInsets()
@@ -101,6 +110,8 @@ class MainActivity : NativeActivity() {
         val right = maxOf(xy[0] + view.width - frame.right, cut?.safeInsetRight ?: 0, gestures?.right ?: 0)
         val bottom = maxOf(xy[1] + view.height - frame.bottom, cut?.safeInsetBottom ?: 0, gestures?.bottom ?: 0)
         insets = "$left,$top,$right,$bottom"
+        // The keyboard covers far more than the navigation bar. API 30 reports IME visibility directly.
+        imeVisible = view.height - frame.bottom > view.height / 5
     }
 
     @Deprecated("Legacy Back dispatch")
@@ -142,6 +153,7 @@ class MainActivity : NativeActivity() {
         val packet = buildString {
             append(insets)
             if (q.back) append("\u0000B")
+            if (imeVisible) append("\u0000K")
             for (event in q.events) append('\u0000').append(event)
         }
         q.clearEvents()
@@ -170,6 +182,11 @@ class MainActivity : NativeActivity() {
             connection = null
             active = Target()
             clearFocus()
+        }
+
+        fun hide() {
+            manager?.hideSoftInputFromWindow(windowToken, 0)
+            disconnect()
         }
 
         fun activate(next: Target) {

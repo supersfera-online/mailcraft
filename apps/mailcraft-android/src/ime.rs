@@ -1,5 +1,9 @@
 //! Android-only, called from eframe's raw_input_hook on android_main.
-use std::{sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use egui::{Context, Event, ImeEvent, Key, RawInput, SafeAreaInsets, epaint::MarginF32};
 use jni::{
@@ -31,6 +35,24 @@ pub enum Action {
 
 pub fn leave() {
     let _ = activity(|env, class| env.call_static_method(class, jni_str!("leaveTask"), jni_sig!("()V"), &[])?.v());
+}
+
+fn hide_keyboard() {
+    let _ = activity(|env, class| env.call_static_method(class, jni_str!("hideKeyboard"), jni_sig!("()V"), &[])?.v());
+}
+
+thread_local! {
+    static LAST_BACK: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// One Back press can arrive twice: once as the native key and once from the activity.
+fn repeated_back() -> bool {
+    let now = Instant::now();
+    LAST_BACK.with(|last| {
+        let repeated = last.get().is_some_and(|at| now.duration_since(at) < Duration::from_millis(180));
+        last.set(Some(now));
+        repeated
+    })
 }
 
 pub fn input(raw: &mut RawInput, ctx: &Context, app: &mut MailApp) -> Action {
@@ -91,6 +113,17 @@ pub fn input(raw: &mut RawInput, ctx: &Context, app: &mut MailApp) -> Action {
         return Action::Pause;
     }
     if back || events.clone().any(|event| event == "B") {
+        if repeated_back() {
+            return Action::Continue;
+        }
+        // The keyboard can stay up after egui focus has left the field. The first
+        // Back then only puts the keyboard away, and leaves the dialog open.
+        if purpose != 0 || events.clone().any(|event| event == "K") {
+            ctx.memory_mut(|m| m.stop_text_input());
+            hide_keyboard();
+            ctx.request_repaint();
+            return Action::Continue;
+        }
         return if app.mobile_back(ctx) { Action::Continue } else { Action::Leave };
     }
     if purpose != 0 {

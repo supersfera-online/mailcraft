@@ -2,7 +2,7 @@
 
 **Stage: early alpha** · next: beta, as [`CONTEXT.md`](CONTEXT.md) defines it, by the plan in [`docs/plans/roadmap-reset.md`](docs/plans/roadmap-reset.md)
 
-> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (Android host, AND12) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (Android dialog and Back, AND14) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
 
 MailCraft aims for complete parity with Microsoft Outlook, then goes further on speed, openness,
 privacy and agent control. This page is the summary; the assessment is
@@ -51,6 +51,7 @@ when needed; system notifications and Copy diagnostics; then a beta run with tes
 
 | Date | What landed |
 |---|---|
+| 2026-12-24 | AND14: a phone dialog stays above its scrim, so a tap on the margin cannot cover Close. The first Android Back hides a keyboard that is still on screen, and leaves the dialog open. |
 | 2026-12-23 | AND12: Android host `apps/mailcraft-android` runs the shared Mail UI. Narrow Mail is one pane with a folder drawer. Foreground IMAP/SMTP, private files and Keystore are in place. Microsoft sign-in, background work, notifications and remote control stay outside this milestone. Desktop, CLI and wasm builds are unchanged. |
 | 2026-12-23 | AND1: Android development in the fork starts with the shared Rust engine and egui UI. `mailcraft-net` checks for arm64-v8a and x86_64 with NDK r27d. The first target is foreground IMAP/SMTP; Microsoft sign-in, background work, notifications and remote control are outside this milestone. |
 | 2026-10-15 | D1 (Copy Diagnostics in the title bar; [spec](docs/specs/copy-diagnostics-button.md), [plan](docs/plans/copy-diagnostics-button.md)): a "Copy Diagnostics" pill at the right of the title bar, beside the account picture, runs the same command as Help › Copy Diagnostics, so testers find it; nothing new is collected and nothing is sent |
