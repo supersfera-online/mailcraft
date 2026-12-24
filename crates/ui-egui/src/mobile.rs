@@ -65,7 +65,7 @@ pub const IME_FIELD_TEXT_CAP: usize = 16_384;
 ///
 /// Gboard decides whether Backspace can delete from this surrounding text. An empty IME
 /// buffer makes the keyboard stop sending deletes even when the field still holds text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ImeField {
     /// Current field text, clipped to [`IME_FIELD_TEXT_CAP`].
     pub text: String,
@@ -73,6 +73,20 @@ pub struct ImeField {
     pub cursor: usize,
     /// Selection anchor, in characters from the start. Equal to [`Self::cursor`] when nothing is selected.
     pub anchor: usize,
+    /// True for a password field: [`Debug`] never prints [`Self::text`].
+    pub secret: bool,
+}
+
+impl std::fmt::Debug for ImeField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = if self.secret { "<redacted>" } else { self.text.as_str() };
+        f.debug_struct("ImeField")
+            .field("text", &text)
+            .field("cursor", &self.cursor)
+            .field("anchor", &self.anchor)
+            .field("secret", &self.secret)
+            .finish()
+    }
 }
 
 impl ImeField {
@@ -80,12 +94,14 @@ impl ImeField {
     pub fn new(text: &str, cursor: usize, anchor: usize) -> Self {
         let text: String = text.chars().take(IME_FIELD_TEXT_CAP).collect();
         let max = text.chars().count();
-        Self { text, cursor: cursor.min(max), anchor: anchor.min(max) }
+        Self { text, cursor: cursor.min(max), anchor: anchor.min(max), secret: false }
     }
 
-    /// UTF-8 byte offset of a character index, clamped to the text.
-    pub fn byte_at(&self, char_index: usize) -> usize {
-        self.text.char_indices().nth(char_index).map_or(self.text.len(), |(i, _)| i)
+    /// UTF-16 code-unit offset of a character index, clamped to the text.
+    ///
+    /// GameTextInput / Java `InputConnection` selection indices are UTF-16, not UTF-8 bytes.
+    pub fn utf16_at(&self, char_index: usize) -> usize {
+        self.text.chars().take(char_index).map(char::len_utf16).sum()
     }
 }
 
@@ -150,6 +166,15 @@ pub(crate) fn note_ime_focus(ui: &Ui, resp: &egui::Response, kind: ImeKind, text
 
 /// Like [`note_ime_focus`], with an explicit caret when the widget is not a [`egui::TextEdit`].
 pub(crate) fn note_ime_field(ui: &Ui, resp: &egui::Response, kind: ImeKind, text: &str, caret: Option<(usize, usize)>) {
+    note_ime_field_scroll(ui, resp, kind, text, caret, true);
+}
+
+/// Publish the focused field without scrolling it into view (inline calendar titles).
+pub(crate) fn publish_ime_field(ui: &Ui, resp: &egui::Response, kind: ImeKind, text: &str) {
+    note_ime_field_scroll(ui, resp, kind, text, None, false);
+}
+
+fn note_ime_field_scroll(ui: &Ui, resp: &egui::Response, kind: ImeKind, text: &str, caret: Option<(usize, usize)>, scroll: bool) {
     if !resp.has_focus() {
         return;
     }
@@ -157,8 +182,11 @@ pub(crate) fn note_ime_field(ui: &Ui, resp: &egui::Response, kind: ImeKind, text
     let (cursor, anchor) = caret.unwrap_or_else(|| text_edit_selection(ctx, resp.id, text));
     let mut data = ctx.data(|d| d.get_temp::<FrameImeData>(ime_frame_key())).unwrap_or_default();
     data.kind = kind;
-    data.field = Some(ImeField::new(text, cursor, anchor));
-    let should_scroll = resp.gained_focus() || (data.keyboard_inset > 0.0 && (data.keyboard_grew || resp.rect.max.y > data.visible_bottom));
+    let mut field = ImeField::new(text, cursor, anchor);
+    field.secret = kind == ImeKind::Password;
+    data.field = Some(field);
+    let should_scroll =
+        scroll && (resp.gained_focus() || (data.keyboard_inset > 0.0 && (data.keyboard_grew || resp.rect.max.y > data.visible_bottom)));
     ctx.data_mut(|d| d.insert_temp(ime_frame_key(), data));
     if should_scroll {
         resp.scroll_to_me(Some(egui::Align::Center));
@@ -271,7 +299,7 @@ pub fn effective_insets(app: &MailApp, ctx: &egui::Context) -> SafeInsets {
 }
 
 /// Transient navigation state used only in [`LayoutMode::Phone`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct MobileState {
     pub pane: MobilePane,
     pub drawer_open: bool,
@@ -288,6 +316,22 @@ pub struct MobileState {
     long_press_origin: Option<(Id, Pos2)>,
     /// Context menu opened by long-press on a message row.
     context_menu: Option<(Id, Pos2)>,
+}
+
+impl std::fmt::Debug for MobileState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobileState")
+            .field("pane", &self.pane)
+            .field("drawer_open", &self.drawer_open)
+            .field("search_open", &self.search_open)
+            .field("ime_kind", &self.ime_kind)
+            .field("ime_field", &self.ime_field)
+            .field("prev_keyboard_inset", &self.prev_keyboard_inset)
+            .field("ime_dismiss_requested", &self.ime_dismiss_requested)
+            .field("keyboard_dismissed", &self.keyboard_dismissed)
+            .field("leave_app_requested", &self.leave_app_requested)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Handle an Android Back button or gesture in priority order:
@@ -1600,21 +1644,47 @@ mod tests {
     }
 
     #[test]
-    fn ime_field_clamps_text_cursor_and_utf8_selection() {
+    fn ime_field_clamps_text_cursor_and_utf16_selection() {
         let field = ImeField::new("smtp.example.org", 99, 4);
         assert_eq!(field.text, "smtp.example.org");
         assert_eq!(field.cursor, 16);
         assert_eq!(field.anchor, 4);
-        assert_eq!(field.byte_at(0), 0);
-        assert_eq!(field.byte_at(4), 4);
-        assert_eq!(field.byte_at(99), field.text.len());
+        assert_eq!(field.utf16_at(0), 0);
+        assert_eq!(field.utf16_at(4), 4);
+        assert_eq!(field.utf16_at(99), 16);
+
+        let cafe = ImeField::new("café", 4, 3);
+        assert_eq!(cafe.utf16_at(3), 3);
+        assert_eq!(cafe.utf16_at(4), 4);
+        assert_eq!("café".len(), 5, "UTF-8 bytes must not be used as GameTextInput selection indices");
+
+        let grin = ImeField::new("a😀b", 2, 2);
+        assert_eq!(grin.utf16_at(1), 1);
+        assert_eq!(grin.utf16_at(2), 3);
+        assert_eq!(grin.utf16_at(3), 4);
 
         let clipped: String = "é".repeat(IME_FIELD_TEXT_CAP + 8);
         let wide = ImeField::new(&clipped, IME_FIELD_TEXT_CAP + 3, 1);
         assert_eq!(wide.text.chars().count(), IME_FIELD_TEXT_CAP);
         assert_eq!(wide.cursor, IME_FIELD_TEXT_CAP);
         assert_eq!(wide.anchor, 1);
-        assert_eq!(wide.byte_at(1), "é".len());
-        assert_eq!(wide.byte_at(IME_FIELD_TEXT_CAP), wide.text.len());
+        assert_eq!(wide.utf16_at(1), 1);
+        assert_eq!(wide.utf16_at(IME_FIELD_TEXT_CAP), IME_FIELD_TEXT_CAP);
+    }
+
+    #[test]
+    fn ime_field_and_mobile_state_debug_redact_password_text() {
+        let mut field = ImeField::new("s3cr3t-password", 4, 4);
+        field.secret = true;
+        let field_debug = format!("{field:?}");
+        assert!(!field_debug.contains("s3cr3t-password"), "{field_debug}");
+        assert!(field_debug.contains("<redacted>"), "{field_debug}");
+
+        let mut state = MobileState::default();
+        state.ime_kind = ImeKind::Password;
+        state.ime_field = Some(field);
+        let state_debug = format!("{state:?}");
+        assert!(!state_debug.contains("s3cr3t-password"), "{state_debug}");
+        assert!(state_debug.contains("<redacted>"), "{state_debug}");
     }
 }

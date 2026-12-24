@@ -1580,6 +1580,7 @@ mod event {
             state.store(ui.ctx(), id);
             ui.memory_mut(|m| m.request_focus(id));
             st.items.clear();
+            crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Email, text);
         } else if resp.lost_focus() && !over && typed {
             // Left, after something was typed: what stands for one contact becomes that contact.
             let (checked, _) = check_names(s, text);

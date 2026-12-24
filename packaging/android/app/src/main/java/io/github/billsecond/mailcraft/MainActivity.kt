@@ -85,7 +85,13 @@ class MainActivity : GameActivity() {
         // Capture every GameTextInput snapshot on the UI thread. GameActivity_getTextInputState
         // is not thread-safe, so the Rust watcher drains these texts instead of reading native
         // IME state itself. Field text is never logged.
-        imeBridge?.noteImeState(state.text ?: "")
+        imeBridge?.noteImeState(
+            state.text ?: "",
+            state.selectionStart,
+            state.selectionEnd,
+            state.composingRegionStart,
+            state.composingRegionEnd,
+        )
         super.stateChanged(state, dismissed)
     }
 

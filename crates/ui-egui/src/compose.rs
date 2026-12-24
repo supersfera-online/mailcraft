@@ -153,6 +153,7 @@ fn recipient_field(app: &mut MailApp, ui: &mut Ui, key: &str, label: &str, text:
         state.store(ui.ctx(), id);
         ui.memory_mut(|m| m.request_focus(id));
         st.items.clear();
+        crate::mobile::note_ime_focus(ui, &resp, crate::mobile::ImeKind::Email, &now);
     } else if let Some(new) = changed {
         let _ = app.execute("compose.set", json!({ key: new }));
     }

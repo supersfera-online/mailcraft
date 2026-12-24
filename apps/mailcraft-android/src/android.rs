@@ -11,8 +11,8 @@ use mailcraft_ui_egui::MailApp;
 use mailcraft_ui_egui::mobile::{ImeField, ImeKind, SafeInsets};
 
 use crate::app::{
-    IME_SNAPSHOT_QUEUE_CAP, ImeSession, await_ime_seed, begin_ime_focus, build_app, diagnostics_report, end_ime_focus, ime_plain_text,
-    initial_mailbox, insets_from_content_rect, queue_ime_step, step_ime,
+    IME_SNAPSHOT_QUEUE_CAP, ImeSession, ImeSnapshot, await_ime_seed, begin_ime_focus, build_app, diagnostics_report, end_ime_focus, flush_queued_ime,
+    ime_plain_text, initial_mailbox, insets_from_content_rect, queue_ime_step, take_ime_snapshots,
 };
 use crate::paths::{AndroidPaths, DATA_DIR_ENV, background_saver};
 use crate::secrets::{AbstractSocketBridge, store_from_env};
@@ -37,9 +37,15 @@ struct SharedIme {
     pending_backspaces: usize,
     pending_text: String,
     /// Snapshots tagged with the [`Self::focus_gen`] they were captured under.
-    snapshots: Vec<(u64, String)>,
-    /// Last field text written into GameTextInput. Rewriting the same text drops the InputConnection.
+    snapshots: Vec<(u64, ImeSnapshot)>,
+    /// Last field text and caret written into GameTextInput.
     last_synced_text: String,
+    last_synced_cursor: usize,
+    last_synced_anchor: usize,
+    composing: bool,
+    /// True after the first successful `set_text_input_state`. Reading before that is UB on 0.6.1.
+    did_set_text_input: bool,
+    drain_failed: bool,
     /// Bumped when the focused field changes so stale IME snapshots are dropped.
     focus_gen: u64,
 }
@@ -54,6 +60,7 @@ struct AndroidEframeApp {
     watcher_stop: Arc<AtomicBool>,
     last_ime_kind: ImeKind,
     last_focused: Option<egui::Id>,
+    ime_session_active: bool,
     saved_prefs_json: String,
     last_prefs_check: f64,
 }
@@ -77,13 +84,15 @@ impl AndroidEframeApp {
 
     fn sync_ime_kind(&mut self) {
         let kind = self.app.ime_kind();
-        if kind != self.last_ime_kind {
-            self.last_ime_kind = kind;
-            if let Some(bridge) = self.bridge.clone() {
-                let _ = std::thread::Builder::new().name("ime-kind".into()).spawn(move || {
-                    bridge.set_ime_kind(kind);
-                });
+        if kind == ImeKind::None || kind == self.last_ime_kind {
+            if kind == ImeKind::None {
+                self.last_ime_kind = ImeKind::None;
             }
+            return;
+        }
+        self.last_ime_kind = kind;
+        if let Some(bridge) = &self.bridge {
+            bridge.set_ime_kind(kind);
         }
     }
 
@@ -108,64 +117,96 @@ impl AndroidEframeApp {
 
     fn begin_ime_focus_change(&mut self, focused: Option<egui::Id>) {
         self.last_focused = focused;
-        if let Ok(mut ime) = self.ime.lock() {
+        let ime = self.ime.clone();
+        if let Ok(mut ime) = ime.lock() {
             ime.pending_backspaces = 0;
             ime.pending_text.clear();
             ime.snapshots.clear();
             ime.focus_gen = ime.focus_gen.wrapping_add(1);
+            ime.drain_failed = false;
             if focused.is_some() {
                 let stale = ime.last_synced_text.clone();
                 await_ime_seed(&mut ime.session, &stale);
                 ime.focused = true;
                 ime.awaiting_seed = true;
             } else {
-                ime.focused = false;
-                ime.awaiting_seed = false;
-                ime.last_synced_text.clear();
-                end_ime_focus(&mut ime.session);
-                self.android_app.set_text_input_state(TextInputState::default());
+                self.clear_ime_session(&mut ime);
             }
+        }
+        if focused.is_none() {
+            self.ime_session_active = false;
         }
     }
 
-    fn sync_ime_focus(&mut self, ctx: &egui::Context) {
+    fn clear_ime_session(&mut self, ime: &mut SharedIme) {
+        ime.focused = false;
+        ime.awaiting_seed = false;
+        ime.last_synced_text.clear();
+        ime.last_synced_cursor = 0;
+        ime.last_synced_anchor = 0;
+        ime.composing = false;
+        ime.snapshots.clear();
+        end_ime_focus(&mut ime.session);
+        self.android_app.set_text_input_state(TextInputState::default());
+        ime.did_set_text_input = true;
+        self.android_app.hide_soft_input(true);
+        self.ime_session_active = false;
+        self.last_ime_kind = ImeKind::None;
+    }
+
+    fn note_focus_change(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         if focused != self.last_focused {
             self.begin_ime_focus_change(focused);
         }
     }
 
-    fn apply_ime_snapshots(&mut self, snapshots: Vec<String>) {
+    fn apply_ime_steps(&mut self, steps: Vec<crate::app::ImeStep>) {
         let Ok(mut ime) = self.ime.lock() else {
             return;
         };
-        if !ime.focused || ime.awaiting_seed {
-            return;
-        }
-        for raw in snapshots {
-            let step = step_ime(&mut ime.session, &raw);
+        for step in steps {
             let SharedIme { pending_backspaces, pending_text, .. } = &mut *ime;
             queue_ime_step(pending_backspaces, pending_text, &step);
         }
     }
 
-    fn drain_game_text_input(&mut self, raw: &mut egui::RawInput) {
-        if self.last_focused.is_none() {
+    fn drain_game_text_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // raw_input_hook runs before logic: notice a field switch before applying snapshots.
+        self.note_focus_change(ctx);
+        if !self.ime_session_active && self.last_focused.is_none() {
             return;
         }
         let mut snapshots = Vec::new();
+        let mut drain_failed = false;
+        let mut did_set = false;
         if let Ok(mut ime) = self.ime.lock() {
-            if ime.focused && !ime.awaiting_seed {
-                let focus_gen = ime.focus_gen;
-                snapshots = ime.snapshots.drain(..).filter(|(g, _)| *g == focus_gen).map(|(_, text)| text).collect();
-            } else {
-                ime.snapshots.clear();
+            let focus_gen = ime.focus_gen;
+            snapshots = ime.snapshots.drain(..).filter(|(g, _)| *g == focus_gen).map(|(_, snap)| snap).collect();
+            drain_failed = ime.drain_failed;
+            did_set = ime.did_set_text_input;
+            ime.drain_failed = false;
+        }
+        if snapshots.is_empty() && drain_failed && did_set {
+            let state = self.android_app.text_input_state();
+            snapshots.push(ImeSnapshot {
+                text: state.text,
+                selection_start: Some(state.selection.start),
+                selection_end: Some(state.selection.end),
+                composing: state.compose_region.is_some(),
+            });
+        }
+        let mut steps = Vec::new();
+        if let Ok(mut ime) = self.ime.lock() {
+            for snap in snapshots {
+                ime.composing = snap.composing;
+                ime.session.composing = snap.composing;
+                steps.extend(take_ime_snapshots(&mut ime.session, &snap.text));
             }
         }
-        if snapshots.is_empty() && self.bridge.is_none() {
-            snapshots.push(self.android_app.text_input_state().text);
+        if self.ime_session_active {
+            self.apply_ime_steps(steps);
         }
-        self.apply_ime_snapshots(snapshots);
         let (backspaces, text) = if let Ok(mut ime) = self.ime.lock() {
             let backspaces = ime.pending_backspaces;
             let text = std::mem::take(&mut ime.pending_text);
@@ -181,44 +222,82 @@ impl AndroidEframeApp {
     }
 
     fn seed_or_sync_ime_field(&mut self, ctx: &egui::Context) {
-        let focused = ctx.memory(|m| m.focused());
-        if focused != self.last_focused {
-            self.begin_ime_focus_change(focused);
-        }
+        self.note_focus_change(ctx);
+        self.sync_ime_kind();
         let Some(field) = self.app.ime_field().cloned() else {
+            let ime = self.ime.clone();
+            if (self.ime_session_active || ime.lock().ok().is_some_and(|guard| guard.awaiting_seed || guard.focused))
+                && let Ok(mut guard) = ime.lock()
+            {
+                self.clear_ime_session(&mut guard);
+            }
             return;
         };
-        if self.last_focused.is_none() {
+        if self.app.ime_kind() == ImeKind::None {
+            let ime = self.ime.clone();
+            if let Ok(mut guard) = ime.lock() {
+                self.clear_ime_session(&mut guard);
+            }
             return;
         }
         let Ok(mut ime) = self.ime.lock() else {
             return;
         };
-        if ime.awaiting_seed {
+        if ime.awaiting_seed || !self.ime_session_active {
             begin_ime_focus(&mut ime.session, &field.text);
             ime.awaiting_seed = false;
             ime.focused = true;
             drop(ime);
-            self.write_ime_field(&field);
+            self.sync_ime_kind();
+            self.write_ime_field(&field, false);
+            self.ime_session_active = true;
+            let steps = if let Ok(mut ime) = self.ime.lock() { flush_queued_ime(&mut ime.session) } else { Vec::new() };
+            self.apply_ime_steps(steps);
             return;
         }
-        if field.text == ime.last_synced_text {
+        let text_same = field.text == ime.last_synced_text;
+        let caret_same = field.cursor == ime.last_synced_cursor && field.anchor == ime.last_synced_anchor;
+        if text_same && caret_same {
             return;
         }
-        if field.text == ime.session.last_text {
-            // GameTextInput already holds this text after the IME edit; rewriting would drop composing.
+        if ime.composing && text_same {
+            // Keep the open compose region; a caret-only rewrite would call restartInput().
+            return;
+        }
+        if field.text == ime.session.last_text && caret_same {
             ime.last_synced_text = field.text;
+            ime.last_synced_cursor = field.cursor;
+            ime.last_synced_anchor = field.anchor;
             return;
         }
-        ime.session.last_text = ime_plain_text(&field.text);
-        drop(ime);
-        self.write_ime_field(&field);
+        if field.text == ime.session.last_text && !caret_same && !ime.composing {
+            drop(ime);
+            self.write_ime_field(&field, false);
+            return;
+        }
+        if ime.composing && field.text != ime.session.last_text {
+            // Field itself changed while composing: rewrite and drop the compose region.
+            ime.session.last_text = ime_plain_text(&field.text);
+            ime.composing = false;
+            drop(ime);
+            self.write_ime_field(&field, false);
+            return;
+        }
+        if field.text != ime.session.last_text {
+            ime.session.last_text = ime_plain_text(&field.text);
+            drop(ime);
+            self.write_ime_field(&field, false);
+        }
     }
 
-    fn write_ime_field(&mut self, field: &ImeField) {
-        self.android_app.set_text_input_state(field_input_state(field));
+    fn write_ime_field(&mut self, field: &ImeField, composing: bool) {
+        self.android_app.set_text_input_state(field_input_state(field, composing));
         if let Ok(mut ime) = self.ime.lock() {
             ime.last_synced_text = field.text.clone();
+            ime.last_synced_cursor = field.cursor;
+            ime.last_synced_anchor = field.anchor;
+            ime.did_set_text_input = true;
+            ime.session.last_text = ime_plain_text(&field.text);
         }
     }
 
@@ -256,7 +335,7 @@ impl AndroidEframeApp {
 impl eframe::App for AndroidEframeApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_insets(ctx);
-        self.sync_ime_focus(ctx);
+        self.note_focus_change(ctx);
         self.app.logic(ctx);
         self.maybe_persist_prefs();
         if self.app.take_ime_dismiss_request() {
@@ -268,14 +347,13 @@ impl eframe::App for AndroidEframeApp {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.drain_game_text_input(raw);
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.drain_game_text_input(ctx, raw);
         self.app.raw_input_hook(raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
-        self.sync_ime_kind();
         self.seed_or_sync_ime_field(ui.ctx());
     }
 
@@ -289,19 +367,20 @@ impl eframe::App for AndroidEframeApp {
     }
 }
 
-fn field_input_state(field: &ImeField) -> TextInputState {
+fn field_input_state(field: &ImeField, composing: bool) -> TextInputState {
+    let start = field.utf16_at(field.anchor);
+    let end = field.utf16_at(field.cursor);
     TextInputState {
         text: field.text.clone(),
-        selection: TextSpan { start: field.byte_at(field.anchor), end: field.byte_at(field.cursor) },
-        compose_region: None,
+        selection: TextSpan { start, end },
+        compose_region: if composing { Some(TextSpan { start, end }) } else { None },
     }
 }
 
 /// Capture GameTextInput snapshots for the UI thread. Prefer texts recorded on the Android UI
 /// thread (`stateChanged`); the watcher never applies diffs and never logs field text.
 fn capture_ime_snapshot(ime: &Mutex<SharedIme>, bridge: Option<&AbstractSocketBridge>, last_seq: &mut u64, last_focus_gen: &mut u64) -> bool {
-    let (focus_gen, focused, awaiting_seed) =
-        ime.lock().ok().map(|g| (g.focus_gen, g.focused, g.awaiting_seed)).unwrap_or((*last_focus_gen, false, true));
+    let (focus_gen, focused) = ime.lock().ok().map(|g| (g.focus_gen, g.focused)).unwrap_or((*last_focus_gen, false));
     if focus_gen != *last_focus_gen {
         *last_focus_gen = focus_gen;
         if let Some(b) = bridge
@@ -316,31 +395,40 @@ fn capture_ime_snapshot(ime: &Mutex<SharedIme>, bridge: Option<&AbstractSocketBr
     if !focused {
         return false;
     }
-    let mut snapshots: Vec<String> = Vec::new();
-    if let Some(b) = bridge
-        && let Some((seq, states)) = b.drain_ime_states(*last_seq)
-    {
-        *last_seq = seq;
-        snapshots = states;
+    let mut snapshots: Vec<ImeSnapshot> = Vec::new();
+    if let Some(b) = bridge {
+        match b.drain_ime_states(*last_seq) {
+            Some((seq, states)) => {
+                *last_seq = seq;
+                snapshots = states;
+            }
+            None => {
+                if let Ok(mut guard) = ime.lock() {
+                    guard.drain_failed = true;
+                }
+                return true;
+            }
+        }
+    } else if let Ok(mut guard) = ime.lock() {
+        guard.drain_failed = true;
+        return guard.did_set_text_input;
     }
     if snapshots.is_empty() {
-        return false;
-    }
-    if awaiting_seed {
-        // Drop leftover text from the previous field until the new one is seeded.
         return false;
     }
     let Ok(mut guard) = ime.lock() else {
         return false;
     };
-    if !guard.focused || guard.awaiting_seed || guard.focus_gen != focus_gen {
+    if !guard.focused || guard.focus_gen != focus_gen {
         return false;
     }
-    for raw in snapshots {
+    for snap in snapshots {
         if guard.snapshots.len() >= IME_SNAPSHOT_QUEUE_CAP {
             guard.snapshots.remove(0);
         }
-        guard.snapshots.push((focus_gen, ime_plain_text(&raw)));
+        let mut snap = snap;
+        snap.text = ime_plain_text(&snap.text);
+        guard.snapshots.push((focus_gen, snap));
     }
     true
 }
@@ -455,6 +543,7 @@ pub fn run(android_app: AndroidApp) {
                 watcher_stop,
                 last_ime_kind: ImeKind::None,
                 last_focused: None,
+                ime_session_active: false,
                 saved_prefs_json,
                 last_prefs_check: 0.0,
             }))

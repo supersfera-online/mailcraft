@@ -81,8 +81,8 @@ impl AbstractSocketBridge {
     }
 
     /// Drain GameTextInput snapshots captured on the Android UI thread since `after`.
-    /// Returns the latest sequence number and the new texts, oldest first.
-    pub fn drain_ime_states(&self, after: u64) -> Option<(u64, Vec<String>)> {
+    /// Returns the latest sequence number and the new snapshots, oldest first.
+    pub fn drain_ime_states(&self, after: u64) -> Option<(u64, Vec<crate::app::ImeSnapshot>)> {
         let reply = self.call(json!({"op": "ime.drain", "after": after})).ok()?;
         if reply.get("ok").and_then(Value::as_bool) != Some(true) {
             return None;
@@ -93,7 +93,19 @@ impl AbstractSocketBridge {
             for item in arr.iter().take(64) {
                 if let Some(text) = item.as_str() {
                     let clipped: String = text.chars().take(mailcraft_ui_egui::mobile::IME_FIELD_TEXT_CAP).collect();
-                    states.push(clipped);
+                    states.push(crate::app::ImeSnapshot::from_text(clipped));
+                } else if let Some(obj) = item.as_object() {
+                    let text = obj.get("text").and_then(Value::as_str).unwrap_or("");
+                    let clipped: String = text.chars().take(mailcraft_ui_egui::mobile::IME_FIELD_TEXT_CAP).collect();
+                    let compose_start = obj.get("composeStart").and_then(Value::as_i64).unwrap_or(-1);
+                    let compose_end = obj.get("composeEnd").and_then(Value::as_i64).unwrap_or(-1);
+                    let utf16 = |key: &str| obj.get(key).and_then(Value::as_i64).and_then(|n| usize::try_from(n).ok());
+                    states.push(crate::app::ImeSnapshot {
+                        text: clipped,
+                        selection_start: utf16("selectionStart"),
+                        selection_end: utf16("selectionEnd"),
+                        composing: compose_start >= 0 && compose_end >= 0 && compose_start != compose_end,
+                    });
                 }
             }
         }
@@ -375,7 +387,7 @@ mod tests {
         assert_eq!(ime, 200.0);
         let (seq, states) = bridge.drain_ime_states(0).unwrap();
         assert_eq!(seq, 2);
-        assert_eq!(states, vec!["\u{200b}".to_string(), "a".to_string()]);
+        assert_eq!(states, vec![crate::app::ImeSnapshot::from_text("\u{200b}"), crate::app::ImeSnapshot::from_text("a")]);
 
         let store = AndroidKeystoreStore::new(bridge);
         store.set("password:alice@example.org", "s3cr3t").unwrap();

@@ -44,7 +44,15 @@ class LocalBridgeServer(
     private var acceptThread: Thread? = null
     private val imeLock = Any()
     private var imeSeq: Long = 0
-    private val imeStates: ArrayDeque<Pair<Long, String>> = ArrayDeque()
+    private val imeStates: ArrayDeque<Pair<Long, ImeSnap>> = ArrayDeque()
+
+    data class ImeSnap(
+        val text: String,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val composeStart: Int,
+        val composeEnd: Int,
+    )
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -69,11 +77,18 @@ class LocalBridgeServer(
     }
 
     /** Record a GameTextInput snapshot from the UI thread. Text is never logged. */
-    fun noteImeState(text: String) {
+    fun noteImeState(
+        text: String,
+        selectionStart: Int = 0,
+        selectionEnd: Int = 0,
+        composeStart: Int = -1,
+        composeEnd: Int = -1,
+    ) {
         val clipped = if (text.length > MAX_IME_CHARS) text.substring(0, MAX_IME_CHARS) else text
+        val snap = ImeSnap(clipped, selectionStart, selectionEnd, composeStart, composeEnd)
         synchronized(imeLock) {
             imeSeq += 1
-            imeStates.addLast(imeSeq to clipped)
+            imeStates.addLast(imeSeq to snap)
             while (imeStates.size > MAX_IME_STATES) {
                 imeStates.removeFirst()
             }
@@ -157,7 +172,15 @@ class LocalBridgeServer(
                 val seq = synchronized(imeLock) {
                     for (entry in imeStates) {
                         if (entry.first > after) {
-                            states.put(entry.second)
+                            val snap = entry.second
+                            states.put(
+                                JSONObject()
+                                    .put("text", snap.text)
+                                    .put("selectionStart", snap.selectionStart)
+                                    .put("selectionEnd", snap.selectionEnd)
+                                    .put("composeStart", snap.composeStart)
+                                    .put("composeEnd", snap.composeEnd),
+                            )
                         }
                     }
                     imeSeq
