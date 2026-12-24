@@ -677,6 +677,7 @@ pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add: impl FnO
     let mut closed = false;
     egui::Window::new(egui::RichText::new(title).font(semibold(14.0)))
         .id(egui::Id::new("dialog"))
+        .order(egui::Order::Foreground)
         .open(&mut open)
         .title_bar(!phone)
         .collapsible(false)
@@ -774,7 +775,9 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     // A scrim: what is behind the dialog is out of reach until it is answered.
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::new("dialog_scrim")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    // Background, so a tap on the margin cannot raise the scrim over the dialog.
+    // Middle areas reorder on click, and a scrim in front swallows every later tap.
+    egui::Area::new(egui::Id::new("dialog_scrim")).order(egui::Order::Background).fixed_pos(screen.min).show(ctx, |ui| {
         let resp = ui.allocate_response(screen.size(), egui::Sense::click());
         ui.painter().rect_filled(screen, 0.0, egui::Color32::from_black_alpha(if t.dark { 110 } else { 60 }));
         resp

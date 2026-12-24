@@ -893,6 +893,31 @@ mod tests {
     }
 
     #[test]
+    fn phone_dialog_stays_in_front_of_its_scrim() {
+        let mut h = window(app(), (360.0, 800.0));
+        h.state_mut().execute("ui.dialog", json!({"name": "account"})).unwrap();
+        h.run_steps(3);
+        // The margin beside the dialog is the scrim. A tap there must not cover Close.
+        h.event(egui::Event::PointerMoved(egui::pos2(4.0, 400.0)));
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(4.0, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(4.0, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        h.get_by_label("Close").click();
+        h.run_steps(2);
+        assert!(h.state().dialog.is_none());
+    }
+
+    #[test]
     fn phone_and_wide_mail_layouts() {
         use crate::mobile::{Page, TARGET};
         for theme in ["light", "dark"] {
