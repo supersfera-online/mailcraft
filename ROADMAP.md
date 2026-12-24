@@ -2,7 +2,7 @@
 
 **Stage: early alpha** · next: beta, as [`CONTEXT.md`](CONTEXT.md) defines it, by the plan in [`docs/plans/roadmap-reset.md`](docs/plans/roadmap-reset.md)
 
-> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (Android dialog and Back, AND14) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (Android safe area, AND16) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
 
 MailCraft aims for complete parity with Microsoft Outlook, then goes further on speed, openness,
 privacy and agent control. This page is the summary; the assessment is
@@ -51,6 +51,7 @@ when needed; system notifications and Copy diagnostics; then a beta run with tes
 
 | Date | What landed |
 |---|---|
+| 2026-12-24 | AND16: the phone window lays out inside the Android safe area, so the reading toolbar stays below the status bar and its buttons can be tapped. |
 | 2026-12-24 | AND14: a phone dialog stays above its scrim, so a tap on the margin cannot cover Close. The first Android Back hides a keyboard that is still on screen, and leaves the dialog open. |
 | 2026-12-23 | AND12: Android host `apps/mailcraft-android` runs the shared Mail UI. Narrow Mail is one pane with a folder drawer. Foreground IMAP/SMTP, private files and Keystore are in place. Microsoft sign-in, background work, notifications and remote control stay outside this milestone. Desktop, CLI and wasm builds are unchanged. |
 | 2026-12-23 | AND1: Android development in the fork starts with the shared Rust engine and egui UI. `mailcraft-net` checks for arm64-v8a and x86_64 with NDK r27d. The first target is foreground IMAP/SMTP; Microsoft sign-in, background work, notifications and remote control are outside this milestone. |

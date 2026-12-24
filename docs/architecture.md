@@ -1,6 +1,6 @@
 # MailCraft architecture
 
-> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (Android host and phone layout) · **Target:** Microsoft Outlook (Microsoft 365)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (Android safe area) · **Target:** Microsoft Outlook (Microsoft 365)
 
 How MailCraft is built today. Rules for working in the code are in [`AGENTS.md`](../AGENTS.md). The
 shape — layers, "everything is a command", the swappable egui front end, the control channel, MCP,
@@ -35,6 +35,8 @@ Android uses the same `MailApp` and commands. The width of the usable content
 area decides whether Mail shows one pane or the desktop layout, including on
 resizable windows and tablets. The Kotlin activity handles Android input,
 insets and lifecycle events; Rust owns the editor, selection and mailbox.
+The window lays out inside those insets, so the phone toolbar stays clear of
+the status bar and the gesture bar.
 `Services` calls `mailcraft-net` on worker threads. The Android host does not
 start a control socket, run background jobs or offer Microsoft sign-in.
 
@@ -182,3 +184,4 @@ start a control socket, run background jobs or offer Microsoft sign-in.
 | 2026-10-15 | minor | Exchange Web Services removed (R2): Graph is the one way of reading the Favorites; a mailbox that chose the other opens and says so once |
 | 2026-10-15 | minor | R3.1: `AccountKind::Microsoft` behind the switch for testing; server ids (`ServerFolder`, `ServerMessage`, `Mailbox::queued`); Graph's own sync types; `graph::mail` and `graph::pace` in `net`; `cmd/graph_mail.rs` in the engine |
 | 2026-12-23 | minor | AND12: Android host boundary and shared phone layout |
+| 2026-12-24 | minor | AND16: the window lays out inside the Android safe area |

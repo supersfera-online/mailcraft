@@ -918,6 +918,23 @@ mod tests {
     }
 
     #[test]
+    fn phone_toolbar_stays_inside_the_safe_area() {
+        use crate::mobile::Page;
+        let mut h = window(app(), (360.0, 800.0));
+        h.input_mut().safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: 0.0, right: 0.0, top: 48.0, bottom: 24.0 }));
+        h.run_steps(3);
+        let (first, row) = drawn(&mut h).into_iter().next().expect("a message row");
+        assert!(row.top() >= 48.0, "the list starts under the status bar: {row:?}");
+        click_at(&mut h, row.center());
+        assert_eq!(h.state().session.sel.focus(), Some(first.id));
+        assert_eq!(h.state().phone, Page::Reading);
+        // The back button is the first 48 pt of the toolbar, which now starts below the inset.
+        click_at(&mut h, pos2(8.0 + 24.0, 8.0 + 48.0 + 24.0));
+        h.run_steps(2);
+        assert_eq!(h.state().phone, Page::List);
+    }
+
+    #[test]
     fn phone_and_wide_mail_layouts() {
         use crate::mobile::{Page, TARGET};
         for theme in ["light", "dark"] {

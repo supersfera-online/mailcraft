@@ -2200,6 +2200,29 @@ impl MailApp {
 
     /// Lay out the window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // egui's root Ui covers the whole viewport, including the area under a
+        // status bar. Lay the window out inside the safe area when the host
+        // reports one, and paint the covered bands with the window colour.
+        let insets = ui.input(|i| i.safe_area_insets().0);
+        let covered = [insets.left, insets.right, insets.top, insets.bottom].into_iter().any(|v| v.is_finite() && v > 0.0);
+        if covered {
+            let full = ui.max_rect();
+            let safe = egui::Rect::from_min_max(
+                egui::pos2(full.min.x + insets.left.max(0.0), full.min.y + insets.top.max(0.0)),
+                egui::pos2(full.max.x - insets.right.max(0.0), full.max.y - insets.bottom.max(0.0)),
+            );
+            if safe.is_positive() {
+                let t = theme::Tokens::get(ui.ctx());
+                ui.painter().rect_filled(full, 0.0, t.canvas);
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe).layout(*ui.layout()));
+                self.ui_in(&mut inner);
+                return;
+            }
+        }
+        self.ui_in(ui);
+    }
+
+    fn ui_in(&mut self, ui: &mut egui::Ui) {
         let t0 = now_ms();
         let ctx = ui.ctx().clone();
         i18n::set_current(i18n::Lang::from_pref(&self.ui.language));
