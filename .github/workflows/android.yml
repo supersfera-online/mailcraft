@@ -1,0 +1,53 @@
+name: Android debug APK
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Install Rust and Android toolchains
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          rustup default stable
+          cargo install cargo-ndk --locked --version 4.1.2
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.3.13750724'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Check Android host
+        run: |
+          tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$tools/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$tools/llvm-ar"
+          cargo check -p mailcraft-android --target aarch64-linux-android --locked
+      - name: Build both native libraries
+        run: cargo ndk -t arm64-v8a -t x86_64 --platform 26 -o packaging/android/app/src/main/jniLibs build -p mailcraft-android --release --locked
+      - name: Assemble and inspect debug APK
+        working-directory: packaging/android
+        run: |
+          ./gradlew assembleDebug
+          for abi in arm64-v8a x86_64; do
+            unzip -t app/build/outputs/apk/debug/app-debug.apk "lib/$abi/libmailcraft_android.so"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mailcraft-android-debug
+          path: packaging/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

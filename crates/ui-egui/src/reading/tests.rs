@@ -104,6 +104,13 @@ fn picture(id: &str, kind: PictureKind, w: u32, h: u32) -> (Vec<u8>, &'static st
 
 /// Every picture of the corpus as an inline attachment.
 fn pictures() -> Vec<Attachment> {
+    // The same generated corpus is used at every viewport size and theme.
+    // Each case gets its own attachments without re-encoding every picture.
+    static PICTURES: std::sync::LazyLock<Vec<Attachment>> = std::sync::LazyLock::new(make_pictures);
+    PICTURES.clone()
+}
+
+fn make_pictures() -> Vec<Attachment> {
     corpus::PICTURES
         .iter()
         .map(|(id, kind, w, h)| {

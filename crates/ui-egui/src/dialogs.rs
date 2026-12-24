@@ -10,8 +10,7 @@ use serde_json::{Value, json};
 
 use crate::forms::Form;
 use crate::theme::{Tokens, regular, semibold};
-use crate::widgets::primary_button;
-use crate::{MailApp, UI_COMMANDS};
+use crate::{MailApp, UI_COMMANDS, mobile};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FolderMode {
@@ -672,28 +671,90 @@ fn score(query: &str, label: &str, location: &str, id: &str) -> Option<u32> {
 /// The frame shared by the dialogs: a centred window with a title. Returns `false` when it was
 /// closed with its close button.
 pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let phone = mobile::narrow(ctx);
+    let width = if phone { width.min((ctx.content_rect().width() - 36.0).max(0.0)) } else { width };
     let mut open = true;
+    let mut closed = false;
     egui::Window::new(egui::RichText::new(title).font(semibold(14.0)))
         .id(egui::Id::new("dialog"))
+        .order(egui::Order::Foreground)
         .open(&mut open)
+        .title_bar(!phone)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, if phone { 0.0 } else { -40.0 }))
         .default_width(width)
         .min_width(width)
         .max_width(width)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            add(ui);
+            if phone {
+                // A long title mustn't widen the window. Keep Close above the scrolling form.
+                ui.spacing_mut().interact_size.y = mobile::TARGET;
+                ui.allocate_ui_with_layout(vec2(width, mobile::TARGET), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    closed = ui.button(tl!("Close")).clicked();
+                    ui.add(egui::Label::new(egui::RichText::new(title).font(semibold(14.0))).truncate());
+                });
+            }
+            content(ui, title, add);
         });
-    open
+    open && !closed
 }
 
-/// A row of buttons along the right edge, one button high and no more. (A right-to-left layout
+/// Leave room for the title and frame, even with the keyboard up. Desktop forms with
+/// fixed-width rows can scroll sideways as well.
+fn content(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    if !mobile::narrow(ui.ctx()) {
+        return add(ui);
+    }
+    ui.spacing_mut().interact_size.y = mobile::TARGET;
+    let room = (ui.ctx().content_rect().height() - mobile::TARGET - 48.0).max(mobile::TARGET);
+    // Offer the new height even if the window was shorter while typing.
+    ui.allocate_ui(vec2(ui.available_width().max(0.0), room), |ui| {
+        egui::ScrollArea::both()
+            .id_salt(("dialog", title))
+            .max_height(room)
+            .min_scrolled_height(mobile::TARGET)
+            .auto_shrink([false, true])
+            .show(ui, add);
+    });
+}
+
+/// A single-line edit in a dialog or the account wizard.
+pub(crate) fn field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    if !mobile::narrow(ui.ctx()) {
+        return ui.add(edit);
+    }
+    let resp = ui.add(edit.min_size(vec2(0.0, mobile::TARGET)).vertical_align(egui::Align::Center));
+    if resp.has_focus() {
+        resp.scroll_to_me(None);
+    }
+    resp
+}
+
+fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    if !mobile::narrow(ui.ctx()) {
+        return crate::widgets::primary_button(ui, label, enabled);
+    }
+    let t = Tokens::get(ui.ctx());
+    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(label).color(t.on_accent)).fill(t.accent).min_size(vec2(72.0, mobile::TARGET)))
+}
+
+/// A row of buttons along the right edge, wrapping on phones. (A right-to-left layout
 /// that centres its buttons otherwise takes all the height that is left, which leaves a gap
 /// above and below them in a dialog that has room to spare.)
 pub(crate) fn button_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), add);
+    let phone = mobile::narrow(ui.ctx());
+    let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(phone);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), if phone { mobile::TARGET } else { 26.0 }), layout, add);
+}
+
+fn actions(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    if mobile::narrow(ui.ctx()) {
+        button_row(ui, add);
+    } else {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+    }
 }
 
 /// OK and Cancel, right-aligned. Returns `(ok, cancel)`.
@@ -714,7 +775,9 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     // A scrim: what is behind the dialog is out of reach until it is answered.
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::new("dialog_scrim")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    // Background, so a tap on the margin cannot raise the scrim over the dialog.
+    // Middle areas reorder on click, and a scrim in front swallows every later tap.
+    egui::Area::new(egui::Id::new("dialog_scrim")).order(egui::Order::Background).fixed_pos(screen.min).show(ctx, |ui| {
         let resp = ui.allocate_response(screen.size(), egui::Sense::click());
         ui.painter().rect_filled(screen, 0.0, egui::Color32::from_black_alpha(if t.dark { 110 } else { 60 }));
         resp
@@ -724,10 +787,13 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
     match &mut dialog {
         Dialog::Commands { query, selected } => {
             let open = window(ctx, tl!("Search Commands"), 520.0, |ui| {
-                let resp = ui.add(
+                let resp = field(
+                    ui,
                     egui::TextEdit::singleline(query).hint_text(tl!("Type what you want to do")).desired_width(f32::INFINITY).font(regular(14.0)),
                 );
-                resp.request_focus();
+                if !mobile::narrow(ctx) {
+                    resp.request_focus();
+                }
                 let mut hits: Vec<(u32, (String, String, String, String, bool))> =
                     all_commands(app).into_iter().filter_map(|c| score(query, &c.1, &c.2, &c.0).map(|s| (s + u32::from(!c.4) * 10, c))).collect();
                 hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.1.cmp(&b.1.1)));
@@ -744,8 +810,10 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                 let mut run: Option<String> = None;
                 egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+                    let phone = mobile::narrow(ctx);
+                    let height = if phone { mobile::TARGET } else { 30.0 };
                     for (i, (_, (id, label, location, shortcut, enabled))) in hits.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
                         if i == *selected {
                             ui.painter().rect_filled(r, 4.0, t.selection);
                             if ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)) {
@@ -757,21 +825,23 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                         let ink = if *enabled { t.text } else { t.text_disabled };
                         let w = crate::theme::paint_clipped(
                             ui.painter(),
-                            egui::pos2(r.min.x + 10.0, r.center().y),
-                            r.width() * 0.5,
+                            egui::pos2(r.min.x + 10.0, if phone { r.center().y - 9.0 } else { r.center().y }),
+                            if phone { r.width() - 20.0 } else { r.width() * 0.5 },
                             label,
                             regular(13.0),
                             ink,
                         );
                         crate::theme::paint_clipped(
                             ui.painter(),
-                            egui::pos2(r.min.x + 22.0 + w, r.center().y),
-                            (r.width() * 0.45 - w).max(60.0),
+                            if phone { egui::pos2(r.min.x + 10.0, r.center().y + 9.0) } else { egui::pos2(r.min.x + 22.0 + w, r.center().y) },
+                            if phone { r.width() - 20.0 } else { (r.width() * 0.45 - w).max(60.0) },
                             location,
                             regular(11.0),
                             t.text_dim,
                         );
-                        ui.painter().text(egui::pos2(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, shortcut, regular(11.0), t.text_dim);
+                        if !phone {
+                            ui.painter().text(egui::pos2(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, shortcut, regular(11.0), t.text_dim);
+                        }
                         if resp.clicked() || (enter && i == *selected) {
                             run = Some(id.clone());
                         }
@@ -796,7 +866,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     let place = parent.map(|p| app.session.mailbox.folder_path(p)).unwrap_or_else(|| tl!("the top level").to_string());
                     ui.label(egui::RichText::new(crate::i18n::fmt(tl!("In {place}"), &[("place", &place)])).color(t.text_dim));
                 }
-                let resp = ui.add(egui::TextEdit::singleline(name).hint_text(tl!("Folder name")).desired_width(f32::INFINITY));
+                let resp = field(ui, egui::TextEdit::singleline(name).hint_text(tl!("Folder name")).desired_width(f32::INFINITY));
                 if !resp.has_focus() && error.is_empty() {
                     resp.request_focus();
                 }
@@ -823,7 +893,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let mut submit = false;
             let open = window(ctx, tl!("Go to Date"), 320.0, |ui| {
                 ui.label(tl!("Date (YYYY-MM-DD)"));
-                let resp = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                let resp = field(ui, egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
                 if !resp.has_focus() && error.is_empty() {
                     resp.request_focus();
                 }
@@ -846,7 +916,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let (mut submit, mut remove) = (false, false);
             let open = window(ctx, tl!("Insert Link"), 420.0, |ui| {
                 ui.label(tl!("Address"));
-                let resp = ui.add(egui::TextEdit::singleline(url).hint_text("https://www.example.org").desired_width(f32::INFINITY));
+                let resp = field(ui, egui::TextEdit::singleline(url).hint_text("https://www.example.org").desired_width(f32::INFINITY));
                 if !resp.has_focus() && error.is_empty() {
                     resp.request_focus();
                 }
@@ -885,8 +955,8 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let mut submit = false;
             let open = window(ctx, tl!("Sign In"), 380.0, |ui| {
                 ui.label(crate::i18n::fmt(tl!("Password for {account}"), &[("account", &who)]));
-                let resp = ui.add(egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY));
-                if !resp.has_focus() {
+                let resp = field(ui, egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY));
+                if !mobile::narrow(ctx) && !resp.has_focus() {
                     resp.request_focus();
                 }
                 ui.label(
@@ -918,7 +988,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     }
                 });
                 ui.add_space(6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                actions(ui, |ui| {
                     if ui.add(egui::Button::new(tl!("Close")).min_size(vec2(72.0, 26.0))).clicked() {
                         close = true;
                     }
@@ -939,7 +1009,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                 }
                 ui.add_space(6.0);
                 // Cancel is the one Enter and Escape reach: going ahead takes a deliberate click.
-                if ask.more.len() >= 2 {
+                if ask.more.len() >= 2 || mobile::narrow(ctx) {
                     // Several ways of going ahead: one under the other, each saying what it does.
                     for (label, with) in std::iter::once((&ask.action, &ask.with)).chain(ask.more.iter().map(|(label, with)| (label, with))) {
                         if ui.add(egui::Button::new(label.as_str()).min_size(vec2(ui.available_width(), 28.0))).clicked() {
@@ -980,7 +1050,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
             let open = window(ctx, tl!("Unsaved Message"), 400.0, |ui| {
                 ui.label(tl!("The message you are writing has changes that aren't saved."));
                 ui.add_space(4.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                actions(ui, |ui| {
                     if ui.add(egui::Button::new(tl!("Cancel")).min_size(vec2(72.0, 26.0))).clicked() {
                         answer = Some("cancel");
                     }
@@ -1023,7 +1093,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     .color(t.text_dim),
                 );
                 ui.add_space(4.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                actions(ui, |ui| {
                     if primary_button(ui, tl!("Close"), true).clicked() || enter {
                         close = true;
                     }
@@ -1090,22 +1160,24 @@ pub(crate) fn unsaved_changes(ctx: &egui::Context, hit: &mut crate::control::Hit
             ui.set_width(width);
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             ui.label(egui::RichText::new(tl!("Unsaved Changes")).font(semibold(14.0)));
-            ui.label(text);
-            ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cancel = ui.add(egui::Button::new(tl!("Cancel")).min_size(vec2(72.0, 26.0)));
-                let discard = ui.add(egui::Button::new(tl!("Don't Save")).min_size(vec2(72.0, 26.0)));
-                let save = primary_button(ui, tl!("Save"), true);
-                for (kind, button, said) in [
-                    ("unsavedCancel", &cancel, Unsaved::Cancel),
-                    ("unsavedDiscard", &discard, Unsaved::Discard),
-                    ("unsavedSave", &save, Unsaved::Save),
-                ] {
-                    hit.add(kind, window, button.rect);
-                    if button.clicked() {
-                        answer = Some(said);
+            content(ui, tl!("Unsaved Changes"), |ui| {
+                ui.label(text);
+                ui.add_space(6.0);
+                actions(ui, |ui| {
+                    let cancel = ui.add(egui::Button::new(tl!("Cancel")).min_size(vec2(72.0, 26.0)));
+                    let discard = ui.add(egui::Button::new(tl!("Don't Save")).min_size(vec2(72.0, 26.0)));
+                    let save = primary_button(ui, tl!("Save"), true);
+                    for (kind, button, said) in [
+                        ("unsavedCancel", &cancel, Unsaved::Cancel),
+                        ("unsavedDiscard", &discard, Unsaved::Discard),
+                        ("unsavedSave", &save, Unsaved::Save),
+                    ] {
+                        hit.add(kind, window, button.rect);
+                        if button.clicked() {
+                            answer = Some(said);
+                        }
                     }
-                }
+                });
             });
         });
     // Saving is what Enter means, staying what Escape means; neither is anything else's key

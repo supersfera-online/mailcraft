@@ -8,3 +8,20 @@ plan/
 /.claude/
 /target-*/
 /craft-fonts/
+
+# Android Studio, Gradle and cargo-ndk outputs
+/packaging/android/.gradle/
+/packaging/android/.kotlin/
+/packaging/android/.idea/
+/packaging/android/local.properties
+/packaging/android/**/build/
+/packaging/android/**/jniLibs/
+/packaging/android/**/*.iml
+
+# Android signing material
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+key.properties

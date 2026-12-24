@@ -359,10 +359,13 @@ fn scroll_arrows(app: &mut MailApp, ui: &mut Ui, lane: Rect, out: &egui::scroll_
     }
 }
 
-fn list(app: &mut MailApp, ui: &mut Ui) {
+pub(crate) fn list(app: &mut MailApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    list_header(app, ui);
+    let phone = crate::mobile::narrow(ui.ctx());
+    if !phone {
+        list_header(app, ui);
+    }
     let rows = app.session.rows();
     if rows.is_empty() {
         let r = ui.available_rect_before_wrap();
@@ -376,7 +379,7 @@ fn list(app: &mut MailApp, ui: &mut Ui) {
         ui.painter().text(pos2(r.center().x, r.min.y + 60.0), Align2::CENTER_CENTER, msg, regular(12.5), t.text_dim);
         return;
     }
-    let row_h = row_height(app.session.prefs.preview_lines);
+    let row_h = row_height(app.session.prefs.preview_lines) + if phone { 8.0 } else { 0.0 };
     // Where each row starts: rows are the same height, group headings add theirs.
     let mut tops = Vec::with_capacity(rows.len());
     let mut y = 0.0f32;
@@ -398,7 +401,7 @@ fn list(app: &mut MailApp, ui: &mut Ui) {
     }
     // The handle keeps clear of the arrows at the ends of its lane (a lane too short for them
     // has none).
-    let arrows = scrolls && lane.height() >= 4.0 * SCROLL_END;
+    let arrows = !phone && scrolls && lane.height() >= 4.0 * SCROLL_END;
     let travel = if arrows { outer.shrink2(vec2(0.0, SCROLL_END)) } else { outer };
     let plain = ui.style().clone();
     scroll_style(ui, &t);
@@ -512,23 +515,26 @@ fn message_row(app: &mut MailApp, ui: &mut Ui, row: &Row, rect: Rect) {
     let t = Tokens::get(ui.ctx());
     // The shared pointer, not a copy of the message.
     let Some(m) = app.session.mailbox.messages.get(&row.id).cloned() else { return };
-    let resp = ui.interact(rect, ui.id().with(("msg", row.id)), Sense::click_and_drag());
+    let phone = crate::mobile::narrow(ui.ctx());
+    let resp = ui.interact(rect, ui.id().with(("msg", row.id)), if phone { Sense::click() } else { Sense::click_and_drag() });
     app.hit.add("message", row.id, rect);
     let unread = row.unread > 0;
     // The strip down the left edge is a switch between read and unread. It sits on top of the
     // row, so a click there changes the mark and leaves the selection alone.
     let strip = Rect::from_min_max(rect.min, pos2(rect.min.x + READ_STRIP, rect.max.y));
     let read_resp = ui
-        .interact(strip, ui.id().with(("msg_read", row.id)), Sense::click())
+        .interact(strip, ui.id().with(("msg_read", row.id)), if phone { Sense::hover() } else { Sense::click() })
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if unread { tl!("Mark as read") } else { tl!("Mark as unread") });
-    app.hit.add("messageRead", row.id, strip);
+    if !phone {
+        app.hit.add("messageRead", row.id, strip);
+    }
     let line1 = rect.min.y + SENDER_Y;
     let line2 = rect.min.y + SUBJECT_Y;
     // Quick actions on the row under the pointer, at the right of the sender's line: flag (where
     // a flagged message wears its flag) and delete. Like the read switch they sit on top of the
     // row and leave the selection alone.
-    let over = ui.rect_contains_pointer(rect) && egui::DragAndDrop::payload::<MessageDrag>(ui.ctx()).is_none();
+    let over = !phone && ui.rect_contains_pointer(rect) && egui::DragAndDrop::payload::<MessageDrag>(ui.ctx()).is_none();
     let flag_rect = Rect::from_center_size(pos2(rect.max.x - TIME_RIGHT / 2.0, line1), vec2(20.0, 20.0));
     let delete_rect = flag_rect.translate(vec2(-22.0, 0.0));
     let flagged = m.flag == FlagStatus::Flagged;
@@ -712,20 +718,32 @@ fn message_row(app: &mut MailApp, ui: &mut Ui, row: &Row, rect: Rect) {
 
 fn clicks(app: &mut MailApp, ui: &Ui, resp: &egui::Response, id: Id, m: &Message) {
     let mods = ui.input(|i| i.modifiers);
+    let phone = crate::mobile::narrow(ui.ctx());
     if resp.clicked() {
-        let _ = app.run("mail.select", json!({"id": id, "extend": mods.command, "range": mods.shift}));
+        if phone && m.draft {
+            let _ = app.run("mail.editDraft", json!({"id": id}));
+        } else {
+            let _ = app.run("mail.select", json!({"id": id, "extend": mods.command, "range": mods.shift}));
+        }
     }
     // A double click opens the message: a draft in the composer, any other in a window of its own.
-    if resp.double_clicked() {
+    if !phone && resp.double_clicked() {
         let _ = if m.draft { app.run("mail.editDraft", json!({"id": id})) } else { app.run("ui.openWindow", json!({"message": id})) };
     }
     // A right click on a row outside the selection acts on that row.
     if resp.secondary_clicked() && !app.session.sel.messages.contains(&id) {
         let _ = app.execute("mail.select", json!({"id": id}));
+        // A long press selects the row for its menu, but doesn't navigate away from it.
+        if phone {
+            app.phone = crate::mobile::Page::List;
+        }
     }
     let (read, flagged, pinned) = (m.read, m.flag == FlagStatus::Flagged, m.pinned);
     let in_junk = app.session.mailbox.folder(m.folder).is_some_and(|f| f.kind == FolderKind::Junk);
     resp.context_menu(|ui| {
+        if phone {
+            ui.spacing_mut().interact_size.y = crate::mobile::TARGET;
+        }
         ui.set_min_width(200.0);
         use crate::widgets::mi;
         if m.draft {
@@ -838,6 +856,120 @@ mod tests {
 
     fn message(harness: &Window, id: Id) -> Message {
         harness.state().session.mailbox.message(id).cloned().unwrap()
+    }
+
+    #[test]
+    fn android_back_consumes_one_layer_and_never_discards_an_edit() {
+        use crate::forms::kit::field_id;
+        use crate::mobile::Page;
+        let mut h = window(app(), (360.0, 800.0));
+        let ctx = h.ctx.clone();
+        let (first, _) = drawn(&mut h).into_iter().next().unwrap();
+        let a = h.state_mut();
+        a.execute("mail.select", json!({"id": first.id})).unwrap();
+        a.phone = Page::Reading;
+        a.run("mail.reply", json!({})).unwrap();
+        a.run("compose.set", json!({"subject":"Keep me"})).unwrap();
+        for purpose in ["email", "password"] {
+            ctx.memory_mut(|m| m.request_focus(field_id(("account", purpose))));
+            assert_eq!(a.mobile_keyboard(&ctx), purpose);
+            assert!(a.mobile_back(&ctx));
+            assert_eq!(a.mobile_keyboard(&ctx), "none");
+        }
+        assert!(a.mobile_back(&ctx));
+        assert_eq!(a.dialog.as_ref().map(crate::dialogs::Dialog::name), Some("discardDraft"));
+        assert!(a.mobile_back(&ctx));
+        assert!(a.dialog.is_none());
+        assert_eq!(a.session.compose.as_ref().unwrap().subject, "Keep me");
+        a.run("compose.saveDraft", json!({})).unwrap();
+        assert!(a.mobile_back(&ctx));
+        assert!(a.session.compose.is_none());
+        assert!(a.mobile_back(&ctx));
+        assert_eq!(a.phone, Page::List);
+        a.run("ui.showFolders", json!({})).unwrap();
+        assert!(a.mobile_back(&ctx));
+        assert_eq!(a.phone, Page::List);
+        assert!(!a.mobile_back(&ctx));
+    }
+
+    #[test]
+    fn phone_dialog_stays_in_front_of_its_scrim() {
+        let mut h = window(app(), (360.0, 800.0));
+        h.state_mut().execute("ui.dialog", json!({"name": "account"})).unwrap();
+        h.run_steps(3);
+        // The margin beside the dialog is the scrim. A tap there must not cover Close.
+        h.event(egui::Event::PointerMoved(egui::pos2(4.0, 400.0)));
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(4.0, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(4.0, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        h.get_by_label("Close").click();
+        h.run_steps(2);
+        assert!(h.state().dialog.is_none());
+    }
+
+    #[test]
+    fn phone_toolbar_stays_inside_the_safe_area() {
+        use crate::mobile::Page;
+        let mut h = window(app(), (360.0, 800.0));
+        h.input_mut().safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: 0.0, right: 0.0, top: 48.0, bottom: 24.0 }));
+        h.run_steps(3);
+        let (first, row) = drawn(&mut h).into_iter().next().expect("a message row");
+        assert!(row.top() >= 48.0, "the list starts under the status bar: {row:?}");
+        click_at(&mut h, row.center());
+        assert_eq!(h.state().session.sel.focus(), Some(first.id));
+        assert_eq!(h.state().phone, Page::Reading);
+        // The back button is the first 48 pt of the toolbar, which now starts below the inset.
+        click_at(&mut h, pos2(8.0 + 24.0, 8.0 + 48.0 + 24.0));
+        h.run_steps(2);
+        assert_eq!(h.state().phone, Page::List);
+    }
+
+    #[test]
+    fn phone_and_wide_mail_layouts() {
+        use crate::mobile::{Page, TARGET};
+        for theme in ["light", "dark"] {
+            for (width, height) in [(360.0, 800.0), (412.0, 915.0), (800.0, 1280.0), (1440.0, 920.0)] {
+                let mut a = app();
+                a.execute("ui.theme", json!({"value":theme})).unwrap();
+                let folder = a.session.view.folder;
+                let mut h = window(a, (width, height));
+                let (first, row) = drawn(&mut h).into_iter().next().unwrap();
+                assert!(row.height() >= TARGET);
+                let phone = width < 600.0;
+                assert_eq!(crate::mobile::narrow(&h.ctx), phone);
+                assert_eq!(h.state().hit.rect("folder", folder).is_none(), phone);
+                if !phone {
+                    assert!(row.width() < width * 0.6);
+                    continue;
+                }
+                assert!(row.width() >= width - 48.0);
+                click_at(&mut h, row.center());
+                assert_eq!(h.state().session.sel.focus(), Some(first.id));
+                assert_eq!(h.state().phone, Page::Reading);
+                assert!(drawn(&mut h).is_empty());
+                click_at(&mut h, pos2(24.0, 24.0));
+                assert_eq!(h.state().phone, Page::List);
+                click_at(&mut h, pos2(24.0, 24.0));
+                assert_eq!(h.state().phone, Page::Folders);
+                let inbox = at(&h, "folder", folder);
+                assert!(inbox.height() >= TARGET);
+                click_at(&mut h, inbox.center());
+                assert_eq!(h.state().phone, Page::List);
+                h.state_mut().run("mail.new", json!({})).unwrap();
+                h.run_steps(3);
+                assert!(h.state().session.compose.is_some() && drawn(&mut h).is_empty());
+            }
+        }
     }
 
     #[test]

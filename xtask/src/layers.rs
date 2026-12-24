@@ -48,6 +48,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("testkit", Class::Testkit),
     // apps and tooling
     ("mailcraft", Class::Exempt),
+    ("android", Class::Exempt),
     ("cli", Class::Exempt),
     ("web", Class::Exempt),
     ("xtask", Class::Exempt),
@@ -307,7 +308,7 @@ mod tests {
 
     #[test]
     fn apps_and_xtask_exempt() {
-        for app in ["mailcraft", "mailcraft-cli", "mailcraft-web", "xtask"] {
+        for app in ["mailcraft", "mailcraft-android", "mailcraft-cli", "mailcraft-web", "xtask"] {
             assert!(check(&[c(app, &[("egui", Normal, false), ("mailcraft-ui-egui", Normal, true)])]).is_empty());
         }
     }

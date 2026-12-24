@@ -31,6 +31,7 @@ pub mod icons;
 pub mod keys;
 pub mod mail_view;
 mod meeting_dialogs;
+mod mobile;
 pub mod nav;
 pub mod people_view;
 pub mod reading;
@@ -174,6 +175,12 @@ pub trait RichClipboard {
 
 /// Files delivered asynchronously.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// Windows limits credential size, so desktop stores split long refresh tokens
+/// into pieces of at most this many Unicode scalars.
+pub const SECRET_PIECE_CHARS: usize = 1000;
+/// All hosts bound one credential to this many pieces, even when sealed in one record.
+pub const MAX_SECRET_PIECES: usize = 16;
 
 /// The operating system's credential store ([`Services::secrets`]). Keys are `password:<address>`
 /// and `refresh:<address>`.
@@ -489,6 +496,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         r#"{"name": "commands"|"event"|"meeting"|"editEvent"|"contact"|"editContact"|"task"|"editTask"|"folder"|"goToDate"|"link"|"account"|"categories"|"rules"|"about"|"proposeTime"|"forwardMeeting"|"proposals", …} (account: "email"?: string to start with, or "id": number for that account's settings, and with "page": "approval" the page that says what to do when its organisation has to approve MailCraft first (as `ui.approvalHelp` opens it); proposeTime: "id"?: number (an item of the calendar) | "message": number (an invitation in the mail); forwardMeeting: "id"?: number; proposals: "id"?: number | "message": number — the first two write to other people only from their own Propose and Send buttons)"#,
     ),
     ("ui.closeDialog", "Close Dialog", "Window", "{}"),
+    ("ui.showFolders", "Show Folders", "Mail", "{}"),
+    ("ui.mailBack", "Back", "Mail", "{}"),
     ("ui.theme", "Interface Theme", "File › Options", r#"{"value": "light"|"dark"|"system"}"#),
     ("ui.interfaceSize", "Interface Size", "File › Options", r#"{"value": 80-200}"#),
     ("ui.focusSearch", "Search", "Search", "{}"),
@@ -658,6 +667,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
 pub struct MailApp {
     pub session: Session,
     pub ui: UiState,
+    phone: mobile::Page,
+    text_input: Option<egui::Id>,
     pub services: Services,
     pub dialog: Option<dialogs::Dialog>,
     pub status_msg: Option<(String, f64)>,
@@ -789,6 +800,8 @@ impl MailApp {
         MailApp {
             session,
             ui: UiState::default(),
+            phone: mobile::Page::List,
+            text_input: None,
             services,
             dialog: None,
             status_msg: None,
@@ -904,6 +917,7 @@ impl MailApp {
             None if id == "ui.cancelSignIn" => self.signing_in.is_some() || self.approving(),
             None if id == "ui.cancelSync" => self.sync_rx.is_some(),
             None if id == "ui.copySelection" => self.text_selection.any(),
+            None if matches!(id, "ui.showFolders" | "ui.mailBack") => self.ctx.as_ref().is_some_and(mobile::narrow),
             None => UI_COMMANDS.iter().any(|c| c.0 == id),
         }
     }
@@ -912,6 +926,10 @@ impl MailApp {
     /// input the user hasn't given yet opens its dialog; one that writes a file asks where (or, in
     /// the browser, downloads it); a failure shows in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if id == "ui.mailBack" && self.session.compose.as_ref().is_some_and(|c| c.dirty) {
+            self.dialog = dialogs::Dialog::open("discardDraft", self, &json!({}));
+            return Ok(json!({"pending": "discardDraft"}));
+        }
         // (Whether one occurrence or the series was meant when a recurring item was opened.)
         let params = dialogs::as_opened(self, id, params);
         if let Some(name) = dialogs::input_dialog(id, &params)
@@ -975,6 +993,13 @@ impl MailApp {
             None
         };
         let r = self.session.run(id, &params).map_err(|e| e.to_string());
+        if r.is_ok() && self.ctx.as_ref().is_some_and(mobile::narrow) {
+            match id {
+                "folder.select" | "mail.move" | "mail.archive" | "mail.delete" | "compose.send" => self.phone = mobile::Page::List,
+                "mail.select" if self.session.sel.messages.len() == 1 => self.phone = mobile::Page::Reading,
+                _ => {}
+            }
+        }
         // Asked for the reminders: their window comes up, due or not.
         if r.is_ok() && id == "view.reminders" {
             self.reminders.asked_for = true;
@@ -1009,6 +1034,17 @@ impl MailApp {
         let s = |k: &str| p.get(k).and_then(Value::as_str);
         let b = |k: &str| p.get(k).and_then(Value::as_bool);
         Some(match id {
+            "ui.showFolders" | "ui.mailBack" if !self.enabled(id) => Err(tl!("Only available in compact mail.").into()),
+            "ui.showFolders" => {
+                self.phone = mobile::Page::Folders;
+                Ok(json!({}))
+            }
+            "ui.mailBack" if self.session.compose.as_ref().is_some_and(|c| c.dirty) => Err(tl!("Save the draft first.").into()),
+            "ui.mailBack" if self.session.compose.is_some() => self.execute("compose.close", json!({})),
+            "ui.mailBack" => {
+                self.phone = mobile::Page::List;
+                Ok(json!({}))
+            }
             "ui.tab" => {
                 let Some(tab) = s("tab") else { return Some(Err("missing `tab`".into())) };
                 if tab == "File" {
@@ -1273,7 +1309,11 @@ impl MailApp {
             return Err(tl!("Finish signing in first (your browser is waiting)").to_string());
         }
         let Some(sign_in) = &self.services.sign_in else {
-            return Err(tl!("This build can't sign in to this kind of account. Use the desktop app.").to_string());
+            return Err(if cfg!(target_os = "android") {
+                tl!("Microsoft sign-in isn't available on Android yet. Use the desktop app.").to_string()
+            } else {
+                tl!("This build can't sign in to this kind of account. Use the desktop app.").to_string()
+            });
         };
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let waiting = if refresh.is_empty() { tl!("Sign in on the page that opened in your browser…") } else { tl!("Renewing the sign-in…") };
@@ -2160,6 +2200,29 @@ impl MailApp {
 
     /// Lay out the window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // egui's root Ui covers the whole viewport, including the area under a
+        // status bar. Lay the window out inside the safe area when the host
+        // reports one, and paint the covered bands with the window colour.
+        let insets = ui.input(|i| i.safe_area_insets().0);
+        let covered = [insets.left, insets.right, insets.top, insets.bottom].into_iter().any(|v| v.is_finite() && v > 0.0);
+        if covered {
+            let full = ui.max_rect();
+            let safe = egui::Rect::from_min_max(
+                egui::pos2(full.min.x + insets.left.max(0.0), full.min.y + insets.top.max(0.0)),
+                egui::pos2(full.max.x - insets.right.max(0.0), full.max.y - insets.bottom.max(0.0)),
+            );
+            if safe.is_positive() {
+                let t = theme::Tokens::get(ui.ctx());
+                ui.painter().rect_filled(full, 0.0, t.canvas);
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe).layout(*ui.layout()));
+                self.ui_in(&mut inner);
+                return;
+            }
+        }
+        self.ui_in(ui);
+    }
+
+    fn ui_in(&mut self, ui: &mut egui::Ui) {
         let t0 = now_ms();
         let ctx = ui.ctx().clone();
         i18n::set_current(i18n::Lang::from_pref(&self.ui.language));
@@ -2182,7 +2245,10 @@ impl MailApp {
         keys::global_shortcuts(self, &ctx);
         if self.ui.backstage {
             backstage::show(self, ui);
+        } else if self.session.view.module == mailcraft_engine::Module::Mail && mobile::narrow(&ctx) {
+            mobile::show(self, ui);
         } else {
+            self.phone = mobile::Page::List;
             // The module bar stands beside the tabs and the ribbon, from under the title bar down
             // to the status bar across the window's foot: both are laid out before the ribbon.
             chrome::title_bar(self, ui);
@@ -2198,6 +2264,7 @@ impl MailApp {
         }
         dialogs::show(self, &ctx);
         reminders::show(self, &ctx);
+        self.text_input = if ctx.output(|o| o.ime.is_some()) { ctx.memory(|m| m.focused()) } else { None };
         let title = format!("{} - MailCraft", self.title_stem());
         if title != self.sent_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -2215,10 +2282,7 @@ impl MailApp {
             return false;
         }
         // An appointment window with unsaved changes asks about them first.
-        if windows::hold_quit(self) {
-            return false;
-        }
-        true
+        !windows::hold_quit(self)
     }
 
     /// The window is going away: write the changes the timer hadn't got to yet, and wait for

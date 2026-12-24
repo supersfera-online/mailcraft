@@ -21,19 +21,13 @@ pub fn store() -> Option<Box<dyn SecretStore>> {
     }
 }
 
-/// Windows keeps at most 2560 bytes per credential (1280 UTF-16 units), and a refresh token can
-/// be longer, so a secret is kept in pieces: `<key>#n` holds how many, `<key>#0`… hold them.
-/// (The same on every system, so that what is kept looks alike everywhere.)
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "freebsd", test)), allow(dead_code))]
-const PIECE: usize = 1000;
-/// More pieces than any secret needs; a count beyond it is damage, not a secret.
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "freebsd", test)), allow(dead_code))]
-const MAX_PIECES: usize = 16;
+// `<key>#n` holds the count, `<key>#0`… the pieces, on each desktop system.
+use mailcraft_ui_egui::{MAX_SECRET_PIECES as MAX_PIECES, SECRET_PIECE_CHARS as PIECE};
 
 /// `secret` cut at character boundaries into pieces of at most [`PIECE`] characters.
 #[cfg_attr(not(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "freebsd", test)), allow(dead_code))]
 fn pieces(secret: &str) -> Option<Vec<String>> {
-    let chars: Vec<char> = secret.chars().collect();
+    let chars: Vec<char> = secret.chars().take(PIECE * MAX_PIECES + 1).collect();
     let pieces: Vec<String> = chars.chunks(PIECE).map(|c| c.iter().collect()).collect();
     (pieces.len() <= MAX_PIECES).then_some(pieces)
 }

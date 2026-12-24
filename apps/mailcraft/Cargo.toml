@@ -10,7 +10,9 @@ description = "MailCraft desktop app"
 [lints]
 workspace = true
 
-[dependencies]
+# The Android entry point is a separate workspace member. Resolving both
+# hosts for Android must not enable desktop winit features or URI launchers.
+[target.'cfg(not(target_os = "android"))'.dependencies]
 mailcraft-time = { workspace = true }
 mailcraft-model = { workspace = true }
 mailcraft-engine = { workspace = true }
@@ -58,7 +60,7 @@ keyring = { version = "3.6", default-features = false, features = ["async-secret
 # X11 clipboard through XWayland.
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control", "image-data"] }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 rfd = { workspace = true }
 # Waits for an `rfd::AsyncFileDialog` on a background thread (the dialogs don't block the UI);
 # rfd itself already depends on it.

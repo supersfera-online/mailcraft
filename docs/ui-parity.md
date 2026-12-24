@@ -1,6 +1,6 @@
 # Interface parity
 
-> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-15 · **Change:** minor (Copy Diagnostics in the title bar, D1) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** minor (compact Mail, AND2) · **Target:** Microsoft Outlook (Microsoft 365, classic desktop)
 
 How the window compares with the target's. The look is the Craft apps' own (WordCraft's design
 tokens, type rungs and ribbon widgets, with MailCraft's teal accent); the *arrangement* is the one
@@ -61,7 +61,10 @@ go when a row has several (files, importance, categories) is ours, the reference
   labels beyond what egui/AccessKit give by default.
 - **Languages:** English; every string goes through `tl!` and a pseudo-language proves it, but
   there are no catalogs and no right-to-left layout (gap #14).
-- **Touch and pen:** whatever egui provides; nothing designed for them.
+- **Touch:** below 600 points of usable width, Mail shows one of folders, list, reading
+  or compose. Tap a row to read, long-press for its menu. The compact toolbar and
+  folder rows use 48-point targets. Wider views retain the desktop layout. Other
+  modules and pen input still use the desktop controls.
 
 ## Hardware and platforms
 
@@ -74,6 +77,7 @@ High-DPI is handled by egui; multi-window, system tray, notifications and badges
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-23 | minor | AND2: single-pane mail navigation and full-screen compose |
 | 2026-10-11 | major | First version |
 | 2026-10-12 | minor | The message list measured against the target's: rows, header, scroll bar, previews |
 | 2026-10-12 | patch | The calendar's time bar can show a second time zone |

@@ -31,7 +31,7 @@ use crate::approval::SignInEnd;
 use crate::forms::kit::{Pass, body, changes, error, field_id, object, shown};
 use crate::i18n::fmt;
 use crate::theme::{Tokens, medium, paint_clipped, regular, semibold};
-use crate::{MailApp, icons};
+use crate::{MailApp, icons, mobile};
 
 pub(crate) use help::Help;
 
@@ -438,7 +438,8 @@ fn forget_field(ctx: &egui::Context) {
 fn closed_by_window(ui: &Ui) -> bool {
     let ctx = ui.ctx();
     let Some(clicked) = ctx.interaction_snapshot(|s| s.clicked) else { return false };
-    ctx.read_response(clicked).is_some_and(|r| r.layer_id == ui.layer_id() && r.rect.bottom() <= ui.max_rect().top())
+    let top = if mobile::narrow(ctx) { ui.clip_rect().top() } else { ui.max_rect().top() };
+    ctx.read_response(clicked).is_some_and(|r| r.layer_id == ui.layer_id() && r.rect.bottom() <= top)
 }
 
 impl AccountSetup {
@@ -1163,6 +1164,10 @@ impl AccountSetup {
         if self.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+        if self.focus && mobile::narrow(ui.ctx()) {
+            // The new page shouldn't start at the previous page's buttons.
+            ui.scroll_to_cursor(Some(Align::Min));
+        }
         let mut pass = Pass::new(ui, &app.session, &mut self.focus);
         let action = match self.page {
             Page::Address => self.address_page(ui, &mut pass),
@@ -1215,11 +1220,12 @@ impl AccountSetup {
             note(ui, &shown(self.email.trim(), 120), t.text_dim);
             ui.add_space(4.0);
             let gap = ui.spacing().item_spacing.x;
-            let half = ((ui.available_width() - gap) / 2.0).max(40.0);
-            for pair in Kind::HOSTED.chunks(2) {
+            let columns = if mobile::narrow(ui.ctx()) { 1 } else { 2 };
+            let width = if columns == 1 { ui.available_width() } else { (ui.available_width() - gap) / 2.0 };
+            for pair in Kind::HOSTED.chunks(columns) {
                 ui.horizontal(|ui| {
                     for kind in pair {
-                        if tile(ui, *kind, half, &t).clicked() {
+                        if tile(ui, *kind, width.max(40.0), &t).clicked() {
                             action = Some(Action::Pick(*kind));
                         }
                     }
@@ -1396,7 +1402,7 @@ impl AccountSetup {
             .margin(FIELD_MARGIN)
             .char_limit(SECRET)
             .hint_text(hint.to_owned());
-        let resp = ui.add(edit);
+        let resp = crate::dialogs::field(ui, edit);
         pass.field(&resp);
     }
 
@@ -1444,10 +1450,11 @@ fn waiting_page(ui: &mut Ui, pass: &Pass, page_in_view: Page, text: &str, detail
 }
 
 /// A page: the mail glyph in an accent circle beside the product's name, then what `add` lays
-/// out. It scrolls when the window is short, so the buttons under it stay in view.
+/// out. On a phone the dialog already scrolls, including errors and buttons below the page.
 fn page(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui)) {
-    body(ui, |ui| {
-        egui::Frame::NONE.inner_margin(Margin { left: PAD, right: 0, top: 6, bottom: 4 }).show(ui, |ui| {
+    let phone = mobile::narrow(ui.ctx());
+    let contents = |ui: &mut Ui| {
+        egui::Frame::NONE.inner_margin(Margin { left: PAD, right: if phone { PAD } else { 0 }, top: 6, bottom: 4 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), 38.0), Sense::hover());
             let center = pos2(r.min.x + 18.0, r.center().y);
@@ -1457,7 +1464,12 @@ fn page(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui)) {
             ui.add_space(10.0);
             add(ui);
         });
-    });
+    };
+    if phone {
+        contents(ui);
+    } else {
+        body(ui, contents);
+    }
 }
 
 fn heading(ui: &mut Ui, text: &str, t: &Tokens) {
@@ -1484,7 +1496,7 @@ fn field(ui: &mut Ui, pass: &mut Pass, key: &'static str, label: &str, value: &m
         .margin(FIELD_MARGIN)
         .char_limit(limit)
         .hint_text(hint.to_owned());
-    let resp = ui.add(edit);
+    let resp = crate::dialogs::field(ui, edit);
     pass.field(&resp);
     resp
 }
@@ -1493,21 +1505,30 @@ fn field(ui: &mut Ui, pass: &mut Pass, key: &'static str, label: &str, value: &m
 /// ports with and without TLS from the first byte, shown as the hint.
 fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, server: &mut ServerFields, host_hint: &str, ports: (u16, u16)) {
     caption(ui, label, &pass.t);
-    ui.horizontal(|ui| {
+    let phone = mobile::narrow(ui.ctx());
+    let row = |ui: &mut Ui| {
         let mut choices = vec![(Security::Tls, "TLS"), (Security::StartTls, "STARTTLS")];
         // An account that came with an unencrypted server (one on this computer) shows it.
-        if server.security == Security::None {
+        // The emulator walkthrough uses adb reverse, so even the fake servers
+        // are literal loopback. Never expose this option for a LAN or a DNS name.
+        let emulator =
+            cfg!(all(target_os = "android", debug_assertions)) && server.host.trim().parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if server.security == Security::None || emulator {
             choices.push((Security::None, tl!("None")));
         }
         let gap = ui.spacing().item_spacing.x;
-        let width = (ui.available_width() - 64.0 - 78.0 * choices.len() as f32 - 2.0 * gap).max(80.0);
+        let width = if phone {
+            (ui.available_width() - 64.0 - gap).max(0.0)
+        } else {
+            (ui.available_width() - 64.0 - 78.0 * choices.len() as f32 - 2.0 * gap).max(80.0)
+        };
         let host = TextEdit::singleline(&mut server.host)
             .id(field_id(("account", key, "host")))
             .desired_width(width)
             .margin(FIELD_MARGIN)
             .char_limit(HOST)
             .hint_text(host_hint.to_owned());
-        let resp = ui.add(host).on_hover_text(tl!("The server's name"));
+        let resp = crate::dialogs::field(ui, host).on_hover_text(tl!("The server's name"));
         pass.field(&resp);
         let usual = if server.security == Security::Tls { ports.0 } else { ports.1 };
         let port = TextEdit::singleline(&mut server.port)
@@ -1516,22 +1537,31 @@ fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, serv
             .margin(FIELD_MARGIN)
             .char_limit(5)
             .hint_text(usual.to_string());
-        let resp = ui.add(port).on_hover_text(tl!("The port; leave it empty for the usual one"));
+        let resp = crate::dialogs::field(ui, port).on_hover_text(tl!("The port; leave it empty for the usual one"));
         pass.field(&resp);
         // A port is a number of at most five digits.
         if server.port.chars().any(|c| !c.is_ascii_digit()) || server.port.chars().count() > 5 {
             server.port = server.port.chars().filter(char::is_ascii_digit).take(5).collect();
         }
+        if phone {
+            ui.end_row();
+        }
         encryption(ui, key, &mut server.security, &choices, resp.rect.height(), &pass.t);
-    });
+    };
+    if phone {
+        ui.horizontal_wrapped(row);
+    } else {
+        ui.horizontal(row);
+    }
 }
 
 /// How the connection to a server is encrypted: a choice as buttons joined in a row, as tall as
 /// the fields beside them.
 fn encryption(ui: &mut Ui, key: &'static str, value: &mut Security, choices: &[(Security, &str)], height: f32, t: &Tokens) {
     let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+    let width = if mobile::narrow(ui.ctx()) { (ui.available_width() / choices.len().max(1) as f32).clamp(mobile::TARGET, 78.0) } else { 78.0 };
     for (i, (choice, label)) in choices.iter().enumerate() {
-        let (_, r) = ui.allocate_space(vec2(78.0, height));
+        let (_, r) = ui.allocate_space(vec2(width, height));
         let resp = ui.interact(r, ui.id().with((key, choice.code())), Sense::click());
         let on = *value == *choice;
         resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *label));
@@ -1579,7 +1609,9 @@ fn problem(ui: &mut Ui, message: &str) {
 /// has the keyboard doesn't hand it to the next page's.
 fn strip(ui: &mut Ui, page_in_view: Page, add: impl FnOnce(&mut Ui)) {
     ui.add_space(6.0);
-    ui.allocate_ui_with_layout(vec2(ui.available_width().max(0.0), 30.0), Layout::right_to_left(Align::Center), |ui| {
+    let phone = mobile::narrow(ui.ctx());
+    let size = vec2(ui.available_width().max(0.0), if phone { mobile::TARGET } else { 30.0 });
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center).with_main_wrap(phone), |ui| {
         ui.add_space(f32::from(PAD));
         ui.push_id(page_in_view, add);
     });
@@ -1595,7 +1627,7 @@ fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
 fn button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let width = text_width(ui, label, medium(12.5)).max(52.0) + 30.0;
-    let (_, r) = ui.allocate_space(vec2(width, 30.0));
+    let (_, r) = ui.allocate_space(vec2(width, if mobile::narrow(ui.ctx()) { mobile::TARGET } else { 30.0 }));
     // Known by what it says, not by where it sits.
     let resp = ui.interact(r, ui.id().with(label), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
@@ -1616,7 +1648,7 @@ fn button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
 /// A line that shows or hides what is under it.
 fn disclosure(ui: &mut Ui, label: &str, open: &mut bool, t: &Tokens) {
     let width = text_width(ui, label, regular(12.5)) + 22.0;
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(width, if mobile::narrow(ui.ctx()) { mobile::TARGET } else { 24.0 }), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let ink = if resp.hovered() || resp.has_focus() { t.accent } else { t.accent_text };
     icons::paint(
