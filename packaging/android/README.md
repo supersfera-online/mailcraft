@@ -48,7 +48,7 @@ Alternatively, copy `keystore.properties.example` to `packaging/android/keystore
 
 - **Storage**: Mailbox, `ui.json`, logs, and picture cache live strictly in the app's private internal storage (`Context.getFilesDir()/mailcraft`), never shared/external storage. Cloud backup is disabled (`android:allowBackup="false"`).
 - **Credentials**: Remembered passwords are encrypted with a non-exportable AES-256-GCM key in the Android Keystore; plaintext credentials never touch files or logs.
-- **TLS**: Uses `rustls` with compiled-in Mozilla roots (`webpki-roots`), matching the desktop build. User-installed device CAs are not trusted. Unencrypted connections are permitted only to loopback (`127.0.0.1`, `::1`, `localhost`) or the Android emulator host alias (`10.0.2.2`) when testing against a local fake server.
+- **TLS**: Uses `rustls` with compiled-in Mozilla roots (`webpki-roots`), matching the desktop build. User-installed device CAs are not trusted. Unencrypted connections are permitted only to loopback (`127.0.0.1`, `::1`, `localhost`) when testing against a local fake server. Forward host ports onto the emulator with `adb reverse` so the app can reach that server as loopback.
 - **Permissions**: `INTERNET` only (`usesCleartextTraffic="false"`).
 
 ## Testing on an x86_64 emulator (API 34+)

@@ -11,6 +11,7 @@ plan/
 keystore.properties
 local.properties
 packaging/android/.gradle/
+packaging/android/.kotlin/
 packaging/android/build/
 packaging/android/app/build/
 packaging/android/app/src/main/jniLibs/

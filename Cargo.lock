@@ -2334,6 +2334,7 @@ dependencies = [
  "log",
  "mailcraft-engine",
  "mailcraft-model",
+ "mailcraft-net",
  "mailcraft-time",
  "mailcraft-ui-egui",
  "serde_json",

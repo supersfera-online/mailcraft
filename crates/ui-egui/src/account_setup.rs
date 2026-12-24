@@ -1492,18 +1492,29 @@ fn field(ui: &mut Ui, pass: &mut Pass, key: &'static str, label: &str, value: &m
     resp
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(['[', ']']);
+    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
+}
+
 /// One server: its name, its port and how the connection is encrypted. `ports` are the usual
 /// ports with and without TLS from the first byte, shown as the hint.
 fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, server: &mut ServerFields, host_hint: &str, ports: (u16, u16)) {
     caption(ui, label, &pass.t);
-    ui.horizontal(|ui| {
-        let mut choices = vec![(Security::Tls, "TLS"), (Security::StartTls, "STARTTLS")];
-        // An account that came with an unencrypted server (one on this computer) shows it.
-        if server.security == Security::None {
-            choices.push((Security::None, tl!("None")));
-        }
-        let gap = ui.spacing().item_spacing.x;
-        let width = (ui.available_width() - 64.0 - 78.0 * choices.len() as f32 - 2.0 * gap).max(80.0);
+    let mut choices = vec![(Security::Tls, "TLS"), (Security::StartTls, "STARTTLS")];
+    // An account that came with an unencrypted server, or a loopback test server on this
+    // device, may choose `None`. Real remote hosts only ever allow TLS or STARTTLS.
+    if server.security == Security::None || is_loopback_host(&server.host) {
+        choices.push((Security::None, tl!("None")));
+    }
+    let gap = ui.spacing().item_spacing.x;
+    let port_w = 64.0;
+    let encrypt_w = 78.0 * choices.len() as f32;
+    let min_host = 80.0;
+    // A phone is too narrow for host, port and three encryption buttons on one line: the
+    // extra `None` choice for a loopback test server would push Connect off the dialog.
+    let stacked = ui.available_width() < min_host + port_w + encrypt_w + 2.0 * gap;
+    let paint_host = |ui: &mut Ui, pass: &mut Pass, server: &mut ServerFields, width: f32| {
         let host = TextEdit::singleline(&mut server.host)
             .id(field_id(("account", key, "host")))
             .desired_width(width)
@@ -1512,10 +1523,12 @@ fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, serv
             .hint_text(host_hint.to_owned());
         let resp = ui.add(host).on_hover_text(tl!("The server's name"));
         pass.field(&resp);
+    };
+    let paint_port = |ui: &mut Ui, pass: &mut Pass, server: &mut ServerFields| {
         let usual = if server.security == Security::Tls { ports.0 } else { ports.1 };
         let port = TextEdit::singleline(&mut server.port)
             .id(field_id(("account", key, "port")))
-            .desired_width(64.0)
+            .desired_width(port_w)
             .margin(FIELD_MARGIN)
             .char_limit(5)
             .hint_text(usual.to_string());
@@ -1525,8 +1538,23 @@ fn server_row(ui: &mut Ui, pass: &mut Pass, label: &str, key: &'static str, serv
         if server.port.chars().any(|c| !c.is_ascii_digit()) || server.port.chars().count() > 5 {
             server.port = server.port.chars().filter(char::is_ascii_digit).take(5).collect();
         }
-        encryption(ui, key, &mut server.security, &choices, resp.rect.height(), &pass.t);
-    });
+        resp.rect.height()
+    };
+    if stacked {
+        paint_host(ui, pass, server, ui.available_width().max(min_host));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let height = paint_port(ui, pass, server);
+            encryption(ui, key, &mut server.security, &choices, height, &pass.t);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - port_w - encrypt_w - 2.0 * gap).max(min_host);
+            paint_host(ui, pass, server, width);
+            let height = paint_port(ui, pass, server);
+            encryption(ui, key, &mut server.security, &choices, height, &pass.t);
+        });
+    }
 }
 
 /// How the connection to a server is encrypted: a choice as buttons joined in a row, as tall as
@@ -2693,6 +2721,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A loopback test server offers `None`, and on a phone that extra choice must stay inside
+    /// the dialog with Connect, rather than pushing the row off the right edge.
+    #[test]
+    fn loopback_none_choice_fits_a_phone_width() {
+        let mut a = app(false);
+        checks(&mut a, None);
+        a.execute("ui.dialog", json!({"name": "account", "email": "alice@example.org"})).unwrap();
+        let mut h = window(a, (360.0, 800.0));
+        {
+            let w = wizard_mut(&mut h);
+            w.page = Page::Password;
+            (w.settings_open, w.guessed) = (true, true);
+            w.email = "alice@example.org".into();
+            w.username = "alice@example.org".into();
+            w.incoming = ServerFields { host: "127.0.0.1".into(), port: "1143".into(), security: Security::None };
+            w.outgoing = ServerFields { host: "127.0.0.1".into(), port: "1025".into(), security: Security::None };
+        }
+        h.run_steps(6);
+        let screen = h.ctx.content_rect();
+        let none: Vec<_> = h.query_all_by_label("None").collect();
+        assert_eq!(none.len(), 2, "incoming and outgoing each offer None on loopback");
+        for node in &none {
+            let r = node.rect();
+            assert!(r.min.x >= screen.min.x - 0.5 && r.max.x <= screen.max.x + 0.5, "None at {r:?} outside {screen:?}");
+        }
+        let connect = h.get_by_role_and_label(Role::Button, "Connect").rect();
+        assert!(connect.min.x >= screen.min.x - 0.5 && connect.max.x <= screen.max.x + 0.5, "Connect at {connect:?} outside {screen:?}");
+        none[0].click();
+        h.run_steps(3);
+        assert_eq!(wizard(&h).map(|w| w.incoming.security), Some(Security::None));
     }
 
     /// Account Settings in the window: the servers at once, a password field only for an account

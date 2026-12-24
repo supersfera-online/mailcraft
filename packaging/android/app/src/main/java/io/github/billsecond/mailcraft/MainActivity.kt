@@ -7,11 +7,14 @@ import android.view.inputmethod.EditorInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
+import com.google.androidgamesdk.gametextinput.State
 import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : GameActivity() {
     private val latestInsets = AtomicReference(LocalBridgeServer.InsetsSnapshot())
     private var bridge: LocalBridgeServer? = null
+    private var imeBridge: LocalBridgeServer? = null
+    private var lastAppliedImeKind: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Provide app-private internal storage path and in-process Keystore/insets bridge
@@ -24,6 +27,7 @@ class MainActivity : GameActivity() {
             readInsets = { latestInsets.get() },
             onImeKind = { kind -> applyImeInputType(kind) },
         )
+        imeBridge = server
         server.start()
         bridge = server
         Os.setenv("MAILCRAFT_ANDROID_BRIDGE", server.socketName, true)
@@ -52,6 +56,8 @@ class MainActivity : GameActivity() {
 
     private fun applyImeInputType(kind: String) {
         runOnUiThread {
+            if (kind == lastAppliedImeKind) return@runOnUiThread
+            lastAppliedImeKind = kind
             val inputType = when (kind) {
                 "password" ->
                     InputType.TYPE_CLASS_TEXT or
@@ -75,7 +81,17 @@ class MainActivity : GameActivity() {
         }
     }
 
+    override fun stateChanged(state: State, dismissed: Boolean) {
+        // Capture every GameTextInput snapshot on the UI thread. A Gboard backspace can
+        // delete a pad character and close the InputConnection before the Rust watcher
+        // reads GameActivity_getTextInputState, which is not thread-safe and may already
+        // have been restored to the pad.
+        imeBridge?.noteImeState(state.text ?: "")
+        super.stateChanged(state, dismissed)
+    }
+
     override fun onDestroy() {
+        imeBridge = null
         bridge?.stop()
         bridge = null
         super.onDestroy()

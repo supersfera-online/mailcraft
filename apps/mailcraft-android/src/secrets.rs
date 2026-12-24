@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use mailcraft_ui_egui::mobile::{ImeKind, SafeInsets};
 use mailcraft_ui_egui::{SecretStore, StoreTrouble};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Environment variable holding the abstract Unix socket name of `LocalBridgeServer`.
 pub const BRIDGE_SOCKET_ENV: &str = "MAILCRAFT_ANDROID_BRIDGE";
@@ -78,6 +78,26 @@ impl AbstractSocketBridge {
         let insets = SafeInsets { top: px("top"), bottom: px("bottom"), left: px("left"), right: px("right") }.clamped();
         let ime_bottom = mailcraft_ui_egui::mobile::clamp_keyboard_inset(px("imeBottom"));
         Some((insets, ime_bottom))
+    }
+
+    /// Drain GameTextInput snapshots captured on the Android UI thread since `after`.
+    /// Returns the latest sequence number and the new texts, oldest first.
+    pub fn drain_ime_states(&self, after: u64) -> Option<(u64, Vec<String>)> {
+        let reply = self.call(json!({"op": "ime.drain", "after": after})).ok()?;
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let seq = reply.get("seq").and_then(Value::as_u64).unwrap_or(after);
+        let mut states = Vec::new();
+        if let Some(arr) = reply.get("states").and_then(Value::as_array) {
+            for item in arr.iter().take(64) {
+                if let Some(text) = item.as_str() {
+                    let clipped: String = text.chars().take(4_096).collect();
+                    states.push(clipped);
+                }
+            }
+        }
+        Some((seq, states))
     }
 
     /// Inform Kotlin's `GameActivity` which soft keyboard input type should be active.
@@ -316,7 +336,7 @@ mod tests {
         let expected_token = token.clone();
         let server = std::thread::spawn(move || {
             let mut db: HashMap<String, String> = HashMap::new();
-            for stream in listener.incoming().take(7).flatten() {
+            for stream in listener.incoming().take(8).flatten() {
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -340,6 +360,7 @@ mod tests {
                             json!({"ok": true})
                         }
                         "insets" => json!({"ok": true, "top": 96, "bottom": 72, "left": 0, "right": 0, "imeBottom": 600}),
+                        "ime.drain" => json!({"ok": true, "seq": 2, "states": ["\u{200b}", "a"]}),
                         _ => json!({"ok": false, "error": "unknown"}),
                     }
                 };
@@ -352,6 +373,9 @@ mod tests {
         let (insets, ime) = bridge.query_insets(3.0).unwrap();
         assert_eq!(insets, SafeInsets { top: 32.0, bottom: 24.0, left: 0.0, right: 0.0 });
         assert_eq!(ime, 200.0);
+        let (seq, states) = bridge.drain_ime_states(0).unwrap();
+        assert_eq!(seq, 2);
+        assert_eq!(states, vec!["\u{200b}".to_string(), "a".to_string()]);
 
         let store = AndroidKeystoreStore::new(bridge);
         store.set("password:alice@example.org", "s3cr3t").unwrap();

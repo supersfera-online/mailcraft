@@ -10,6 +10,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -41,6 +42,9 @@ class LocalBridgeServer(
     private val running = AtomicBoolean(false)
     private var serverSocket: LocalServerSocket? = null
     private var acceptThread: Thread? = null
+    private val imeLock = Any()
+    private var imeSeq: Long = 0
+    private val imeStates: ArrayDeque<Pair<Long, String>> = ArrayDeque()
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -61,6 +65,18 @@ class LocalBridgeServer(
         ).apply {
             isDaemon = true
             start()
+        }
+    }
+
+    /** Record a GameTextInput snapshot from the UI thread. Text is never logged. */
+    fun noteImeState(text: String) {
+        val clipped = if (text.length > MAX_IME_CHARS) text.substring(0, MAX_IME_CHARS) else text
+        synchronized(imeLock) {
+            imeSeq += 1
+            imeStates.addLast(imeSeq to clipped)
+            while (imeStates.size > MAX_IME_STATES) {
+                imeStates.removeFirst()
+            }
         }
     }
 
@@ -135,6 +151,19 @@ class LocalBridgeServer(
                 onImeKind(req.optString("kind", "normal"))
                 JSONObject().put("ok", true)
             }
+            "ime.drain" -> {
+                val after = req.optLong("after", 0L).coerceAtLeast(0L)
+                val states = org.json.JSONArray()
+                val seq = synchronized(imeLock) {
+                    for (entry in imeStates) {
+                        if (entry.first > after) {
+                            states.put(entry.second)
+                        }
+                    }
+                    imeSeq
+                }
+                JSONObject().put("ok", true).put("seq", seq).put("states", states)
+            }
             else -> JSONObject().put("ok", false).put("error", "unknown op")
         }
     }
@@ -155,6 +184,8 @@ class LocalBridgeServer(
 
     companion object {
         private const val MAX_REQUEST_CHARS = 64 * 1024
+        private const val MAX_IME_CHARS = 4_096
+        private const val MAX_IME_STATES = 64
 
         private fun randomHex(bytes: Int): String {
             val buf = ByteArray(bytes)

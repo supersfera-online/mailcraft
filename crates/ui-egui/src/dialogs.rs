@@ -680,6 +680,7 @@ pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add: impl FnO
     let anchor_offset = if narrow { vec2(0.0, -(kb * 0.5)) } else { vec2(0.0, -40.0) };
     egui::Window::new(egui::RichText::new(title).font(semibold(14.0)))
         .id(egui::Id::new("dialog"))
+        .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
